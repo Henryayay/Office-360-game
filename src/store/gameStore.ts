@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   DIFFICULTY_ORDER,
+  type CalendarRotation,
   type DifficultyId,
   type LeaderboardEntry,
   type ShiftGrade,
@@ -17,17 +18,25 @@ import {
   createInitialSimulation,
   createLockScreenSimulation,
   fixSheetCell,
+  flagSheetAnomaly,
+  placeCalendarPiece,
   postponeHazard,
+  reportMailPhishing,
   resolveChatCrossApp,
   resolveChatTriage,
-  scheduleCalendarTask,
+  resolveSurprisePrompt,
+  rotateCalendarTask,
   tickSimulation,
-  type CalendarScheduleResult,
+  toggleHoldCalendarTask,
+  type CalendarHoldResult,
+  type CalendarPlaceResult,
   type ChatCrossAppResult,
   type ChatTriageResult,
   type HazardPostponeResult,
   type MailCompletionMetrics,
+  type MailPhishingResult,
   type SheetFixResult,
+  type SurpriseResolveResult,
   type ToolActivationResult,
 } from '../engine/simulation';
 import { useDesktopStore } from './desktopStore';
@@ -47,23 +56,41 @@ export interface GameStoreState {
   returnToLockScreen: () => void;
   stepTick: (dtSec: number) => SimulationEvent[];
   submitMailReply: (taskId: string, metrics: MailCompletionMetrics) => SimulationEvent[];
+  submitMailPhishingReport: (taskId: string) => MailPhishingResult;
   submitSheetCell: (
     taskId: string,
     rowIndex: number,
     colKey: string,
     enteredValue: string | number
   ) => SheetFixResult;
-  submitCalendarPlacement: (taskId: string, startSlot: number) => CalendarScheduleResult;
+  submitSheetAnomalyFlag: (
+    taskId: string,
+    rowIndex: number,
+    colKey: string
+  ) => SheetFixResult;
+  submitCalendarPiece: (
+    taskId: string,
+    anchorCol: number,
+    anchorRow: number,
+    rotation?: CalendarRotation
+  ) => CalendarPlaceResult;
+  rotateCalendarInvite: (taskId: string) => SimulationEvent[];
+  toggleHoldCalendarInvite: (taskId: string) => CalendarHoldResult;
   submitChatTriage: (taskId: string, replyId: string) => ChatTriageResult;
   submitChatCrossApp: (taskId: string, submittedValue: string) => ChatCrossAppResult;
   triggerTool: (toolId: ToolId) => ToolActivationResult;
   dismissHazard: () => HazardPostponeResult;
+  submitSurpriseChoice: (choiceId: string) => SurpriseResolveResult;
   clearLeaderboard: () => void;
 }
 
 function getStorage(): Storage | null {
   try {
-    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+    if (
+      typeof globalThis !== 'undefined' &&
+      'localStorage' in globalThis &&
+      globalThis.localStorage
+    ) {
       return globalThis.localStorage;
     }
   } catch {
@@ -169,6 +196,57 @@ function dispatchSideEffects(
           urgency: 'high',
         });
         break;
+      case 'calendar_lines_cleared':
+        pushToast({
+          app: 'calendar',
+          title:
+            event.linesCleared === 1
+              ? 'Calendar Line Cleared!'
+              : `${event.linesCleared}x Calendar Combo Clear!`,
+          body: `+${event.bonusPoints} pts & +${event.bonusKpi} KPI bonus.`,
+          urgency: 'normal',
+        });
+        break;
+      case 'phishing_caught':
+        pushToast({
+          app: 'mail',
+          title: 'Phishing Trap Reported!',
+          body: `Blocked "${event.subject}" (+${event.pointsDelta} pts, +${event.kpiDelta} KPI).`,
+          urgency: 'normal',
+        });
+        break;
+      case 'phishing_failed':
+        pushToast({
+          app: 'mail',
+          title: 'IT Security Drill Failed',
+          body: `Replied to phishing email "${event.subject}" (${event.kpiDelta} KPI).`,
+          urgency: 'high',
+        });
+        break;
+      case 'surprise_triggered':
+        pushToast({
+          app: 'system',
+          title: event.title,
+          body: event.body,
+          urgency: event.surpriseKind === 'vpn_reconnect' ? 'high' : 'normal',
+        });
+        break;
+      case 'surprise_resolved':
+        pushToast({
+          app: 'workhub',
+          title: 'Shift Event Update',
+          body: event.summary,
+          urgency: event.kpiDelta < 0 ? 'high' : 'normal',
+        });
+        break;
+      case 'bounty_completed':
+        pushToast({
+          app: 'workhub',
+          title: 'Spot-Check Bounty Cleared!',
+          body: `+${event.rewardScore} pts, +${event.rewardKpi} KPI, and +1 tool charge!`,
+          urgency: 'normal',
+        });
+        break;
       case 'tool_earned':
         pushToast({
           app: 'workhub',
@@ -264,6 +342,13 @@ export const useGameStore = create<GameStoreState>((set, get) => {
       return result.events;
     },
 
+    submitMailPhishingReport: (taskId) => {
+      const result = reportMailPhishing(get().sim, taskId);
+      set({ sim: result.state });
+      dispatchSideEffects(result.events, result.state, get().eventListener, appendLeaderboard);
+      return result;
+    },
+
     submitSheetCell: (taskId, rowIndex, colKey, enteredValue) => {
       const result = fixSheetCell(get().sim, taskId, rowIndex, colKey, enteredValue);
       set({ sim: result.state });
@@ -271,8 +356,29 @@ export const useGameStore = create<GameStoreState>((set, get) => {
       return result;
     },
 
-    submitCalendarPlacement: (taskId, startSlot) => {
-      const result = scheduleCalendarTask(get().sim, taskId, startSlot);
+    submitSheetAnomalyFlag: (taskId, rowIndex, colKey) => {
+      const result = flagSheetAnomaly(get().sim, taskId, rowIndex, colKey);
+      set({ sim: result.state });
+      dispatchSideEffects(result.events, result.state, get().eventListener, appendLeaderboard);
+      return result;
+    },
+
+    submitCalendarPiece: (taskId, anchorCol, anchorRow, rotation) => {
+      const result = placeCalendarPiece(get().sim, taskId, anchorCol, anchorRow, rotation);
+      set({ sim: result.state });
+      dispatchSideEffects(result.events, result.state, get().eventListener, appendLeaderboard);
+      return result;
+    },
+
+    rotateCalendarInvite: (taskId) => {
+      const result = rotateCalendarTask(get().sim, taskId);
+      set({ sim: result.state });
+      dispatchSideEffects(result.events, result.state, get().eventListener, appendLeaderboard);
+      return result.events;
+    },
+
+    toggleHoldCalendarInvite: (taskId) => {
+      const result = toggleHoldCalendarTask(get().sim, taskId);
       set({ sim: result.state });
       dispatchSideEffects(result.events, result.state, get().eventListener, appendLeaderboard);
       return result;
@@ -301,6 +407,13 @@ export const useGameStore = create<GameStoreState>((set, get) => {
 
     dismissHazard: () => {
       const result = postponeHazard(get().sim);
+      set({ sim: result.state });
+      dispatchSideEffects(result.events, result.state, get().eventListener, appendLeaderboard);
+      return result;
+    },
+
+    submitSurpriseChoice: (choiceId) => {
+      const result = resolveSurprisePrompt(get().sim, choiceId);
       set({ sim: result.state });
       dispatchSideEffects(result.events, result.state, get().eventListener, appendLeaderboard);
       return result;

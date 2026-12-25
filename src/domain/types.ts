@@ -15,6 +15,8 @@ export interface DifficultyConfig {
   hazardChancePerMinute: number;
 }
 
+export const INITIAL_KPI_SCORE = 85;
+
 export const DIFFICULTY_ORDER: readonly DifficultyId[] = [
   'intern',
   'analyst',
@@ -26,50 +28,50 @@ export const DIFFICULTY_CONFIG: Record<DifficultyId, DifficultyConfig> = {
   intern: {
     id: 'intern',
     displayTitle: 'Summer Intern',
-    subtitle: 'Guided Day 1 onboarding, lighter queue, forgiving deadlines',
-    shiftRealSeconds: 780,
-    baseSpawnIntervalSec: 21,
-    backlogThreshold: 5,
-    kpiDrainPerOverflowTaskPerSec: 0.45,
-    slaMultiplier: 1.35,
+    subtitle: 'Guided Day 1 onboarding, relaxed pacing, generous deadlines',
+    shiftRealSeconds: 720,
+    baseSpawnIntervalSec: 28,
+    backlogThreshold: 6,
+    kpiDrainPerOverflowTaskPerSec: 0.25,
+    slaMultiplier: 1.65,
     hasOnboarding: true,
     hazardChancePerMinute: 0.04,
   },
   analyst: {
     id: 'analyst',
     displayTitle: 'Operations Analyst',
-    subtitle: 'Standard 9-to-5 workload with steady cross-app requests',
-    shiftRealSeconds: 800,
-    baseSpawnIntervalSec: 16.5,
-    backlogThreshold: 4,
-    kpiDrainPerOverflowTaskPerSec: 0.65,
-    slaMultiplier: 1.0,
+    subtitle: 'Balanced 9-to-5 workload with steady cross-app requests',
+    shiftRealSeconds: 760,
+    baseSpawnIntervalSec: 22,
+    backlogThreshold: 6,
+    kpiDrainPerOverflowTaskPerSec: 0.38,
+    slaMultiplier: 1.3,
     hasOnboarding: false,
-    hazardChancePerMinute: 0.07,
+    hazardChancePerMinute: 0.06,
   },
   manager: {
     id: 'manager',
     displayTitle: 'Senior Manager',
-    subtitle: 'Heavy inbox volume, tighter SLAs, frequent fire drills',
-    shiftRealSeconds: 820,
-    baseSpawnIntervalSec: 13,
-    backlogThreshold: 4,
-    kpiDrainPerOverflowTaskPerSec: 0.9,
-    slaMultiplier: 0.85,
+    subtitle: 'Brisk inbox volume, tighter SLAs, active executive escalations',
+    shiftRealSeconds: 780,
+    baseSpawnIntervalSec: 17,
+    backlogThreshold: 5,
+    kpiDrainPerOverflowTaskPerSec: 0.55,
+    slaMultiplier: 1.1,
     hasOnboarding: false,
-    hazardChancePerMinute: 0.1,
+    hazardChancePerMinute: 0.09,
   },
   vp: {
     id: 'vp',
     displayTitle: 'VP of Operations',
-    subtitle: 'Relentless executive pace with thin backlog tolerance',
-    shiftRealSeconds: 840,
-    baseSpawnIntervalSec: 10.5,
-    backlogThreshold: 3,
-    kpiDrainPerOverflowTaskPerSec: 1.2,
-    slaMultiplier: 0.72,
+    subtitle: 'High-tempo executive shift with lean backlog tolerance',
+    shiftRealSeconds: 800,
+    baseSpawnIntervalSec: 13.5,
+    backlogThreshold: 4,
+    kpiDrainPerOverflowTaskPerSec: 0.78,
+    slaMultiplier: 0.95,
     hasOnboarding: false,
-    hazardChancePerMinute: 0.13,
+    hazardChancePerMinute: 0.12,
   },
 };
 
@@ -103,8 +105,8 @@ export const APP_REGISTRY: Record<AppId, AppMeta> = {
     shortLabel: 'Mail',
     shortcutKey: '1',
     accentColor: '#0078D4',
-    defaultSize: { width: 820, height: 540 },
-    defaultPos: { x: 104, y: 36 },
+    defaultSize: { width: 840, height: 560 },
+    defaultPos: { x: 96, y: 34 },
   },
   sheets: {
     id: 'sheets',
@@ -113,7 +115,7 @@ export const APP_REGISTRY: Record<AppId, AppMeta> = {
     shortcutKey: '2',
     accentColor: '#107C41',
     defaultSize: { width: 860, height: 550 },
-    defaultPos: { x: 112, y: 64 },
+    defaultPos: { x: 112, y: 58 },
   },
   calendar: {
     id: 'calendar',
@@ -121,8 +123,8 @@ export const APP_REGISTRY: Record<AppId, AppMeta> = {
     shortLabel: 'Calendar',
     shortcutKey: '3',
     accentColor: '#038387',
-    defaultSize: { width: 800, height: 540 },
-    defaultPos: { x: 168, y: 48 },
+    defaultSize: { width: 880, height: 580 },
+    defaultPos: { x: 132, y: 32 },
   },
   chat: {
     id: 'chat',
@@ -131,7 +133,7 @@ export const APP_REGISTRY: Record<AppId, AppMeta> = {
     shortcutKey: '4',
     accentColor: '#6264A7',
     defaultSize: { width: 760, height: 520 },
-    defaultPos: { x: 224, y: 82 },
+    defaultPos: { x: 224, y: 76 },
   },
   notepad: {
     id: 'notepad',
@@ -139,8 +141,8 @@ export const APP_REGISTRY: Record<AppId, AppMeta> = {
     shortLabel: 'Notepad',
     shortcutKey: '5',
     accentColor: '#4B5563',
-    defaultSize: { width: 460, height: 420 },
-    defaultPos: { x: 780, y: 54 },
+    defaultSize: { width: 470, height: 440 },
+    defaultPos: { x: 770, y: 48 },
   },
   workhub: {
     id: 'workhub',
@@ -220,7 +222,128 @@ export interface WorkdayPeriodConfig {
 
 export const SHIFT_START_HOUR = 9;
 export const SHIFT_DURATION_MINUTES = 480;
-export const CALENDAR_TOTAL_SLOTS = 16;
+
+export const CALENDAR_DAYS = 5;
+export const CALENDAR_HOURS = 8;
+export const CALENDAR_DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] as const;
+
+export function formatHourRow(row: number): string {
+  const clamped = Math.max(0, Math.min(CALENDAR_HOURS, Math.floor(row)));
+  const hour24 = SHIFT_START_HOUR + clamped;
+  const suffix = hour24 >= 12 ? 'PM' : 'AM';
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${hour12}:00 ${suffix}`;
+}
+
+export type PolyominoShapeId = 'D2' | 'I3' | 'I4' | 'O' | 'L' | 'J' | 'T' | 'S' | 'Z';
+
+export type CalendarRotation = 0 | 1 | 2 | 3;
+
+export interface CellOffset {
+  col: number;
+  row: number;
+}
+
+export const POLYOMINO_SHAPES: Record<PolyominoShapeId, readonly CellOffset[]> = {
+  D2: [
+    { col: 0, row: 0 },
+    { col: 0, row: 1 },
+  ],
+  I3: [
+    { col: 0, row: 0 },
+    { col: 0, row: 1 },
+    { col: 0, row: 2 },
+  ],
+  I4: [
+    { col: 0, row: 0 },
+    { col: 0, row: 1 },
+    { col: 0, row: 2 },
+    { col: 0, row: 3 },
+  ],
+  O: [
+    { col: 0, row: 0 },
+    { col: 1, row: 0 },
+    { col: 0, row: 1 },
+    { col: 1, row: 1 },
+  ],
+  L: [
+    { col: 0, row: 0 },
+    { col: 0, row: 1 },
+    { col: 0, row: 2 },
+    { col: 1, row: 2 },
+  ],
+  J: [
+    { col: 1, row: 0 },
+    { col: 1, row: 1 },
+    { col: 1, row: 2 },
+    { col: 0, row: 2 },
+  ],
+  T: [
+    { col: 0, row: 0 },
+    { col: 1, row: 0 },
+    { col: 2, row: 0 },
+    { col: 1, row: 1 },
+  ],
+  S: [
+    { col: 1, row: 0 },
+    { col: 2, row: 0 },
+    { col: 0, row: 1 },
+    { col: 1, row: 1 },
+  ],
+  Z: [
+    { col: 0, row: 0 },
+    { col: 1, row: 0 },
+    { col: 1, row: 1 },
+    { col: 2, row: 1 },
+  ],
+};
+
+export function rotateShapeCells(
+  cells: readonly CellOffset[],
+  rotation: CalendarRotation
+): CellOffset[] {
+  const turns = ((rotation % 4) + 4) % 4;
+  let current = cells.map((cell) => ({ col: cell.col, row: cell.row }));
+  for (let i = 0; i < turns; i += 1) {
+    current = current.map((cell) => ({ col: -cell.row, row: cell.col }));
+  }
+  let minCol = Infinity;
+  let minRow = Infinity;
+  for (const cell of current) {
+    if (cell.col < minCol) {
+      minCol = cell.col;
+    }
+    if (cell.row < minRow) {
+      minRow = cell.row;
+    }
+  }
+  const normalized = current.map((cell) => ({
+    col: cell.col - minCol,
+    row: cell.row - minRow,
+  }));
+  normalized.sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col));
+  return normalized;
+}
+
+export type CalendarBlockColor =
+  | 'blue'
+  | 'teal'
+  | 'indigo'
+  | 'amber'
+  | 'emerald'
+  | 'slate'
+  | 'rose';
+
+export interface CalendarBoardCellData {
+  id: string;
+  title: string;
+  organizer: string;
+  color: CalendarBlockColor;
+  fixed: boolean;
+  groupId: string;
+}
+
+export type CalendarBoardCell = CalendarBoardCellData | null;
 
 export const WORKDAY_SCHEDULE: readonly WorkdayPeriodConfig[] = [
   {
@@ -276,14 +399,19 @@ export const WORKDAY_SCHEDULE: readonly WorkdayPeriodConfig[] = [
 
 export type TaskStatus = 'pending' | 'completed' | 'missed';
 
+export type MailKind = 'quick' | 'standard' | 'phishing';
+
 export interface MailTask {
   id: string;
   app: 'mail';
+  mailKind: MailKind;
   from: string;
   fromRole: string;
+  senderDomain: string;
   subject: string;
   incomingBody: string;
   replyTemplate: string;
+  phishingClues?: string[];
   importance: 'normal' | 'high';
   createdAtMin: number;
   dueAtMin: number;
@@ -298,11 +426,16 @@ export interface SheetColumn {
   align?: 'left' | 'right';
 }
 
+export type SheetAuditKind = 'value_fix' | 'formula_pick' | 'flag_anomaly';
+
 export interface SheetDefect {
   rowIndex: number;
   colKey: string;
+  auditKind: SheetAuditKind;
   currentValue: string | number;
   expectedValue: string | number;
+  formulaChoices?: string[];
+  resolvedDisplayValue?: string | number;
   formulaHint: string;
   issueLabel: string;
   fixed: boolean;
@@ -334,15 +467,16 @@ export interface CalendarTask {
   app: 'calendar';
   organizer: string;
   title: string;
-  durationSlots: 1 | 2 | 3;
-  earliestSlot: number;
-  latestSlot: number;
-  constraintText: string;
-  attendeeBusySlots: number[];
+  shapeId: PolyominoShapeId;
+  color: CalendarBlockColor;
+  rotation: CalendarRotation;
+  constraintLabel: string;
+  allowedDays?: number[];
+  allowedHours?: number[];
   createdAtMin: number;
   dueAtMin: number;
   status: TaskStatus;
-  scheduledStartSlot?: number;
+  holdBonusUsed?: boolean;
 }
 
 export type ChatReplyQuality = 'optimal' | 'neutral' | 'blunder';
@@ -374,15 +508,6 @@ export interface ChatTask {
 
 export type OfficeTask = MailTask | SheetTask | CalendarTask | ChatTask;
 
-export interface CalendarEvent {
-  id: string;
-  title: string;
-  startSlot: number;
-  durationSlots: number;
-  category: 'fixed' | 'scheduled';
-  organizer: string;
-}
-
 export type ToolId = 'dnd' | 'quick_template';
 
 export interface ToolState {
@@ -397,6 +522,47 @@ export interface ToolState {
 export type HazardState =
   | { kind: 'none' }
   | { kind: 'windows_update'; secondsLeft: number; postponedCount: number };
+
+export type ActiveBuff =
+  | {
+      kind: 'coffee_boost';
+      remainingSec: number;
+      scoreMultiplier: number;
+      spawnPauseRemainingSec?: number;
+    }
+  | {
+      kind: 'all_hands_breather';
+      remainingSec: number;
+      scoreMultiplier: number;
+    }
+  | {
+      kind: 'spot_check_bounty';
+      remainingSec: number;
+      targetCount: number;
+      completedCount: number;
+      rewardScore: number;
+      rewardKpi: number;
+    };
+
+export type SurpriseEventKind =
+  | 'coffee_run'
+  | 'intern_relief'
+  | 'vpn_reconnect'
+  | 'all_hands_breather'
+  | 'spot_check_bounty';
+
+export type SurprisePromptState =
+  | { kind: 'none' }
+  | { kind: 'coffee_run'; title: string; body: string; secondsLeft: number }
+  | { kind: 'intern_relief'; title: string; body: string; secondsLeft: number }
+  | { kind: 'vpn_reconnect'; title: string; body: string; secondsLeft: number };
+
+export interface ScheduledSurprise {
+  id: string;
+  kind: SurpriseEventKind;
+  triggerAtMin: number;
+  triggered: boolean;
+}
 
 export type OnboardingStepId =
   | 'mail_intro'
@@ -415,8 +581,11 @@ export interface ShiftStats {
   currentWpmSamples: number[];
   sheetsAudited: number;
   meetingsScheduled: number;
+  calendarLinesCleared: number;
   chatsResolved: number;
   crossAppResolved: number;
+  phishingCaught: number;
+  surprisesCompleted: number;
   currentStreak: number;
   bestStreak: number;
   score: number;
@@ -470,6 +639,48 @@ export type SimulationEvent =
       kpiDelta: number;
     }
   | {
+      kind: 'calendar_lines_cleared';
+      taskId: string;
+      linesCleared: number;
+      clearedRows: number[];
+      clearedCols: number[];
+      bonusPoints: number;
+      bonusKpi: number;
+    }
+  | {
+      kind: 'phishing_caught';
+      taskId: string;
+      subject: string;
+      pointsDelta: number;
+      kpiDelta: number;
+    }
+  | {
+      kind: 'phishing_failed';
+      taskId: string;
+      subject: string;
+      kpiDelta: number;
+    }
+  | {
+      kind: 'surprise_triggered';
+      surpriseKind: SurpriseEventKind;
+      title: string;
+      body: string;
+    }
+  | {
+      kind: 'surprise_resolved';
+      surpriseKind: Exclude<SurprisePromptState['kind'], 'none'>;
+      choiceId: string;
+      summary: string;
+      pointsDelta: number;
+      kpiDelta: number;
+    }
+  | {
+      kind: 'bounty_completed';
+      rewardScore: number;
+      rewardKpi: number;
+      grantedToolId: ToolId;
+    }
+  | {
       kind: 'hazard_triggered';
       hazard: 'windows_update';
       secondsLeft: number;
@@ -508,9 +719,13 @@ export interface SimulationState {
   elapsedRealSec: number;
   kpiScore: number;
   tasks: OfficeTask[];
-  calendarEvents: CalendarEvent[];
+  calendarBoard: CalendarBoardCell[][];
+  heldCalendarTaskId: string | null;
   tools: Record<ToolId, ToolState>;
   hazard: HazardState;
+  activeBuffs: ActiveBuff[];
+  surprisePrompt: SurprisePromptState;
+  scheduledSurprises: ScheduledSurprise[];
   onboardingStep: OnboardingStepId;
   stats: ShiftStats;
   spawnCooldownSec: number;
