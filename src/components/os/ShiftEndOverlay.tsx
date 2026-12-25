@@ -105,26 +105,59 @@ export function ShiftEndOverlay() {
               </p>
             </div>
 
-            <div className="grid grid-cols-4 gap-2">
-              <div className="rounded-md border border-slate-200 bg-white p-2.5 text-center">
-                <div className="text-[10px] uppercase tracking-wide text-slate-500">Final KPI</div>
-                <div className="mt-0.5 text-sm font-semibold text-[#A4262C]">
-                  {Math.round(sim.kpiScore)} / 100
+            <div className="space-y-2">
+              <div className="grid grid-cols-4 gap-2">
+                <div className="rounded-md border border-slate-200 bg-white p-2.5 text-center">
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500">Final KPI</div>
+                  <div className="mt-0.5 text-sm font-semibold text-[#A4262C] tabular-nums">
+                    {Math.round(sim.kpiScore)} / 100
+                  </div>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-white p-2.5 text-center">
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500">Cleared</div>
+                  <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                    {sim.stats.tasksCompleted}
+                  </div>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-white p-2.5 text-center">
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500">Avg WPM</div>
+                  <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                    {avgWpm}
+                  </div>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-white p-2.5 text-center">
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500">Accuracy</div>
+                  <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                    {accuracyPct}%
+                  </div>
                 </div>
               </div>
-              <div className="rounded-md border border-slate-200 bg-white p-2.5 text-center">
-                <div className="text-[10px] uppercase tracking-wide text-slate-500">Cleared</div>
-                <div className="mt-0.5 text-sm font-semibold text-slate-900">
-                  {sim.stats.tasksCompleted}
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2 text-center">
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500">
+                    Calendar Lines
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                    {sim.stats.calendarLinesCleared}
+                  </div>
                 </div>
-              </div>
-              <div className="rounded-md border border-slate-200 bg-white p-2.5 text-center">
-                <div className="text-[10px] uppercase tracking-wide text-slate-500">Avg WPM</div>
-                <div className="mt-0.5 text-sm font-semibold text-slate-900">{avgWpm}</div>
-              </div>
-              <div className="rounded-md border border-slate-200 bg-white p-2.5 text-center">
-                <div className="text-[10px] uppercase tracking-wide text-slate-500">Accuracy</div>
-                <div className="mt-0.5 text-sm font-semibold text-slate-900">{accuracyPct}%</div>
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2 text-center">
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500">
+                    Phish Caught
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                    {sim.stats.phishingCaught}
+                  </div>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2 text-center">
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500">
+                    Surprises
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                    {sim.stats.surprisesCompleted}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -163,7 +196,7 @@ export function ShiftEndOverlay() {
       aria-labelledby="eod-summary-title"
       className="fixed inset-0 z-[980] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-xs"
     >
-      <div className="win11-window-shadow w-full max-w-[600px] overflow-hidden rounded-lg border border-slate-300 bg-white text-slate-900">
+      <div className="win11-window-shadow max-h-[92vh] w-full max-w-[600px] overflow-y-auto rounded-lg border border-slate-300 bg-white text-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 bg-[#F3F4F6] px-5 py-3">
           <div className="flex items-center gap-2">
             <AppIcon app="workhub" size={18} />
@@ -207,37 +240,64 @@ export function ShiftEndOverlay() {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-            <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
-              <div className="text-[10px] text-slate-500">Avg WPM</div>
-              <div className="mt-0.5 text-sm font-semibold text-slate-900">{avgWpm}</div>
-            </div>
-            <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
-              <div className="text-[10px] text-slate-500">Accuracy</div>
-              <div className="mt-0.5 text-sm font-semibold text-slate-900">{accuracyPct}%</div>
-            </div>
-            <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
-              <div className="text-[10px] text-slate-500">Completed</div>
-              <div className="mt-0.5 text-sm font-semibold text-slate-900">
-                {sim.stats.tasksCompleted}
+          <div className="space-y-2">
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+              <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
+                <div className="text-[10px] text-slate-500">Avg WPM</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                  {avgWpm}
+                </div>
+              </div>
+              <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
+                <div className="text-[10px] text-slate-500">Accuracy</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                  {accuracyPct}%
+                </div>
+              </div>
+              <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
+                <div className="text-[10px] text-slate-500">Completed</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                  {sim.stats.tasksCompleted}
+                </div>
+              </div>
+              <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
+                <div className="text-[10px] text-slate-500">Cross-App</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                  {sim.stats.crossAppResolved}
+                </div>
+              </div>
+              <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
+                <div className="text-[10px] text-slate-500">Best Streak</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                  {sim.stats.bestStreak}
+                </div>
+              </div>
+              <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
+                <div className="text-[10px] text-slate-500">IT Updates</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                  {sim.stats.hazardsPostponed}
+                </div>
               </div>
             </div>
-            <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
-              <div className="text-[10px] text-slate-500">Cross-App</div>
-              <div className="mt-0.5 text-sm font-semibold text-slate-900">
-                {sim.stats.crossAppResolved}
+
+            <div className="grid grid-cols-3 gap-2">
+              <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2 text-center">
+                <div className="text-[10px] text-slate-500">Calendar Lines</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                  {sim.stats.calendarLinesCleared}
+                </div>
               </div>
-            </div>
-            <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
-              <div className="text-[10px] text-slate-500">Best Streak</div>
-              <div className="mt-0.5 text-sm font-semibold text-slate-900">
-                {sim.stats.bestStreak}
+              <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2 text-center">
+                <div className="text-[10px] text-slate-500">Phish Caught</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                  {sim.stats.phishingCaught}
+                </div>
               </div>
-            </div>
-            <div className="rounded-md border border-slate-200 bg-white p-2 text-center">
-              <div className="text-[10px] text-slate-500">IT Updates</div>
-              <div className="mt-0.5 text-sm font-semibold text-slate-900">
-                {sim.stats.hazardsPostponed}
+              <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2 text-center">
+                <div className="text-[10px] text-slate-500">Surprises</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                  {sim.stats.surprisesCompleted}
+                </div>
               </div>
             </div>
           </div>

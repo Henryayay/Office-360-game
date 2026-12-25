@@ -12,6 +12,7 @@ import { SheetsApp } from '../apps/SheetsApp';
 import { WorkHubPopover } from '../apps/WorkHubPopover';
 import { AppIcon } from './AppIcon';
 import { ShiftEndOverlay } from './ShiftEndOverlay';
+import { SurpriseEventBanner } from './SurpriseEventBanner';
 import { Taskbar } from './Taskbar';
 import { ToastStack } from './ToastStack';
 import { WindowFrame } from './WindowFrame';
@@ -135,6 +136,7 @@ export function DesktopShell() {
       </WindowFrame>
 
       <ToastStack />
+      <SurpriseEventBanner />
       <WindowsUpdateDialog />
       <ShiftEndOverlay />
       <Taskbar />

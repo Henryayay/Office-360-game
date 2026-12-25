@@ -18,6 +18,32 @@ import {
 import { useGameStore } from '../../store/gameStore';
 import { WindowsLogoIcon } from './AppIcon';
 
+const ROLE_PACE_HINTS: Record<
+  DifficultyId,
+  { badge: string; paceNote: string; badgeClass: string }
+> = {
+  intern: {
+    badge: 'Guided Day 1',
+    paceNote: 'Relaxed pace',
+    badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+  },
+  analyst: {
+    badge: 'Steady Pace',
+    paceNote: 'Balanced cadence',
+    badgeClass: 'border-sky-200 bg-sky-50 text-[#005A9E]',
+  },
+  manager: {
+    badge: 'Brisk Pace',
+    paceNote: 'Tighter SLAs',
+    badgeClass: 'border-amber-200 bg-amber-50 text-amber-800',
+  },
+  vp: {
+    badge: 'Executive Gauntlet',
+    paceNote: 'High tempo',
+    badgeClass: 'border-rose-200 bg-rose-50 text-[#A4262C]',
+  },
+};
+
 function gradeBadgeClass(grade: ShiftGrade): string {
   switch (grade) {
     case 'S':
@@ -110,6 +136,7 @@ export function LockScreen() {
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {DIFFICULTY_ORDER.map((id) => {
                   const cfg = DIFFICULTY_CONFIG[id];
+                  const hint = ROLE_PACE_HINTS[id];
                   const isSelected = selectedDifficulty === id;
                   return (
                     <button
@@ -126,20 +153,21 @@ export function LockScreen() {
                         <span className="text-sm font-semibold text-slate-900">
                           {cfg.displayTitle}
                         </span>
-                        {isSelected ? (
+                        {isSelected && (
                           <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0078D4]" />
-                        ) : (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                            Cap {cfg.backlogThreshold}
-                          </span>
                         )}
                       </div>
                       <p className="mt-1 text-xs leading-snug text-slate-600">{cfg.subtitle}</p>
-                      <div className="mt-2 flex items-center gap-2 text-[11px] text-slate-500">
-                        <span className="rounded border border-slate-200 bg-white/80 px-1.5 py-0.5">
-                          {cfg.hasOnboarding ? 'Guided Day 1' : `Queue Cap ${cfg.backlogThreshold}`}
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-semibold ${hint.badgeClass}`}
+                        >
+                          {hint.badge}
                         </span>
-                        <span className="rounded border border-slate-200 bg-white/80 px-1.5 py-0.5">
+                        <span className="rounded border border-slate-200 bg-white/85 px-1.5 py-0.5 text-slate-600 tabular-nums">
+                          Cap {cfg.backlogThreshold} · {hint.paceNote}
+                        </span>
+                        <span className="rounded border border-slate-200 bg-white/85 px-1.5 py-0.5 text-slate-600 tabular-nums">
                           SLA {Math.round(cfg.slaMultiplier * 100)}%
                         </span>
                       </div>

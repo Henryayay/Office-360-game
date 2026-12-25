@@ -1,9 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { BellOff, CalendarClock, Keyboard, LogOut, Volume2, VolumeX } from 'lucide-react';
+import {
+  BellOff,
+  CalendarClock,
+  Coffee,
+  Keyboard,
+  LogOut,
+  Target,
+  Users,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import {
   APP_ORDER,
   APP_REGISTRY,
   DIFFICULTY_CONFIG,
+  type ActiveBuff,
   type AppId,
   type TaskAppId,
 } from '../../domain/types';
@@ -21,6 +32,59 @@ import { AppIcon, WindowsLogoIcon } from './AppIcon';
 
 function isTaskApp(app: AppId): app is TaskAppId {
   return app === 'mail' || app === 'sheets' || app === 'calendar' || app === 'chat';
+}
+
+function renderBuffPill(buff: ActiveBuff, onInspect: () => void) {
+  const secondsLeft = Math.max(1, Math.ceil(buff.remainingSec));
+
+  if (buff.kind === 'coffee_boost') {
+    return (
+      <button
+        key="coffee_boost"
+        type="button"
+        onClick={onInspect}
+        title={`Coffee Boost: ${buff.scoreMultiplier}x score multiplier (${secondsLeft}s remaining)`}
+        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50/95 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 tabular-nums transition-colors hover:bg-emerald-100/90"
+      >
+        <Coffee className="h-3 w-3 shrink-0 text-emerald-700" />
+        <span className="max-w-[148px] truncate">
+          Coffee Boost · {buff.scoreMultiplier}x · {secondsLeft}s
+        </span>
+      </button>
+    );
+  }
+
+  if (buff.kind === 'all_hands_breather') {
+    return (
+      <button
+        key="all_hands_breather"
+        type="button"
+        onClick={onInspect}
+        title={`All-Hands Breather: Spawns paused & ${buff.scoreMultiplier}x score (${secondsLeft}s remaining)`}
+        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-200 bg-sky-50/95 px-2 py-0.5 text-[10px] font-semibold text-[#005A9E] tabular-nums transition-colors hover:bg-sky-100/90"
+      >
+        <Users className="h-3 w-3 shrink-0 text-[#0078D4]" />
+        <span className="max-w-[136px] truncate">
+          All-Hands · {buff.scoreMultiplier}x · {secondsLeft}s
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      key="spot_check_bounty"
+      type="button"
+      onClick={onInspect}
+      title={`Executive Spot-Check Bounty: ${buff.completedCount}/${buff.targetCount} tasks (${secondsLeft}s left)`}
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50/95 px-2 py-0.5 text-[10px] font-semibold text-amber-900 tabular-nums transition-colors hover:bg-amber-100/90"
+    >
+      <Target className="h-3 w-3 shrink-0 text-amber-700" />
+      <span className="max-w-[140px] truncate">
+        Spot-Check {buff.completedCount}/{buff.targetCount} · {secondsLeft}s
+      </span>
+    </button>
+  );
 }
 
 export function Taskbar() {
@@ -81,7 +145,7 @@ export function Taskbar() {
 
   return (
     <footer className="win11-acrylic fixed right-0 bottom-0 left-0 z-[900] flex h-12 select-none items-center justify-between border-t border-slate-300/80 px-2.5 text-slate-800">
-      <div className="flex min-w-0 items-center">
+      <div className="flex min-w-0 max-w-[420px] items-center gap-1.5 overflow-hidden">
         <button
           type="button"
           onClick={() => {
@@ -89,7 +153,7 @@ export function Taskbar() {
             focusApp('workhub');
           }}
           title={`${period.label} — ${diffConfig.displayTitle}`}
-          className="flex items-center gap-2 rounded-md px-2.5 py-1 text-left transition-colors hover:bg-white/70"
+          className="flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1 text-left transition-colors hover:bg-white/70"
         >
           <CalendarClock className="h-4 w-4 shrink-0 text-[#0078D4]" />
           <div className="hidden leading-tight sm:block">
@@ -97,6 +161,17 @@ export function Taskbar() {
             <div className="text-[10px] text-slate-500">{diffConfig.displayTitle}</div>
           </div>
         </button>
+
+        {sim.activeBuffs.length > 0 && (
+          <div className="hidden min-w-0 items-center gap-1 overflow-hidden md:flex">
+            {sim.activeBuffs.map((buff) =>
+              renderBuffPill(buff, () => {
+                playSubtleClick();
+                focusApp('workhub');
+              })
+            )}
+          </div>
+        )}
       </div>
 
       <div ref={startContainerRef} className="relative flex items-center gap-1">
