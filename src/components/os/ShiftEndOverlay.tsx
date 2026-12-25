@@ -8,7 +8,11 @@ import {
   RotateCcw,
   Users,
 } from 'lucide-react';
-import { DIFFICULTY_CONFIG, type ShiftGrade } from '../../domain/types';
+import {
+  DIFFICULTY_CONFIG,
+  SHIFT_MODIFIER_CONFIG,
+  type ShiftGrade,
+} from '../../domain/types';
 import {
   computeAccuracyPct,
   computeAverageWpm,
@@ -44,6 +48,7 @@ export function ShiftEndOverlay() {
   }
 
   const diffConfig = DIFFICULTY_CONFIG[sim.difficulty];
+  const modifierConfig = SHIFT_MODIFIER_CONFIG[sim.modifier];
   const avgWpm = computeAverageWpm(sim.stats);
   const accuracyPct = computeAccuracyPct(sim.stats);
   const grade = computeShiftGrade(sim);
@@ -79,7 +84,8 @@ export function ShiftEndOverlay() {
                   Quick 15-min Sync — HR &amp; Alex Rivera (Mandatory)
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Organizer: Alex Rivera (People Operations) • Role: {diffConfig.displayTitle}
+                  Organizer: Alex Rivera (People Operations) • Role: {diffConfig.displayTitle} •{' '}
+                  Focus: {modifierConfig.label}
                 </p>
               </div>
             </div>
@@ -133,7 +139,15 @@ export function ShiftEndOverlay() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2 text-center">
+                  <div className="text-[10px] uppercase tracking-wide text-slate-500">
+                    Slides Polished
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                    {sim.stats.slidesPolished}
+                  </div>
+                </div>
                 <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2 text-center">
                   <div className="text-[10px] uppercase tracking-wide text-slate-500">
                     Calendar Lines
@@ -172,7 +186,7 @@ export function ShiftEndOverlay() {
               </button>
               <button
                 type="button"
-                onClick={() => startShift(sim.difficulty)}
+                onClick={() => startShift(sim.difficulty, sim.modifier)}
                 className="inline-flex items-center gap-1.5 rounded-md bg-[#0078D4] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#106EBE]"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -205,7 +219,7 @@ export function ShiftEndOverlay() {
                 5:00 PM — End of Day Performance Summary
               </h2>
               <div className="text-[11px] text-slate-500">
-                {diffConfig.displayTitle} • Friday, December 25, 2026
+                {diffConfig.displayTitle} • {modifierConfig.label} • Friday, December 25, 2026
               </div>
             </div>
           </div>
@@ -280,7 +294,13 @@ export function ShiftEndOverlay() {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2 text-center">
+                <div className="text-[10px] text-slate-500">Slides Polished</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
+                  {sim.stats.slidesPolished}
+                </div>
+              </div>
               <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2 text-center">
                 <div className="text-[10px] text-slate-500">Calendar Lines</div>
                 <div className="mt-0.5 text-sm font-semibold text-slate-900 tabular-nums">
@@ -363,7 +383,7 @@ export function ShiftEndOverlay() {
             </button>
             <button
               type="button"
-              onClick={() => startShift(sim.difficulty)}
+              onClick={() => startShift(sim.difficulty, sim.modifier)}
               className="inline-flex items-center gap-1.5 rounded-md bg-[#0078D4] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#106EBE]"
             >
               <RotateCcw className="h-3.5 w-3.5" />

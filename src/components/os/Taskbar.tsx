@@ -14,6 +14,7 @@ import {
   APP_ORDER,
   APP_REGISTRY,
   DIFFICULTY_CONFIG,
+  SHIFT_MODIFIER_CONFIG,
   type ActiveBuff,
   type AppId,
   type TaskAppId,
@@ -31,7 +32,13 @@ import { useGameStore } from '../../store/gameStore';
 import { AppIcon, WindowsLogoIcon } from './AppIcon';
 
 function isTaskApp(app: AppId): app is TaskAppId {
-  return app === 'mail' || app === 'sheets' || app === 'calendar' || app === 'chat';
+  return (
+    app === 'mail' ||
+    app === 'sheets' ||
+    app === 'calendar' ||
+    app === 'chat' ||
+    app === 'slides'
+  );
 }
 
 function renderBuffPill(buff: ActiveBuff, onInspect: () => void) {
@@ -125,6 +132,8 @@ export function Taskbar() {
   const unreadCounts = getUnreadCounts(sim);
   const pendingCount = getPendingTaskCount(sim);
   const diffConfig = DIFFICULTY_CONFIG[sim.difficulty];
+  const modifierConfig = SHIFT_MODIFIER_CONFIG[sim.modifier];
+  const hasShiftModifier = sim.modifier !== 'standard';
   const kpiTier = getKpiTier(sim.kpiScore);
   const period = getWorkdayPeriod(sim.shiftMinutes);
   const isOverflowing = pendingCount > diffConfig.backlogThreshold;
@@ -152,13 +161,25 @@ export function Taskbar() {
             playSubtleClick();
             focusApp('workhub');
           }}
-          title={`${period.label} — ${diffConfig.displayTitle}`}
+          title={
+            hasShiftModifier
+              ? `${period.label} — ${diffConfig.displayTitle} (${modifierConfig.label})`
+              : `${period.label} — ${diffConfig.displayTitle}`
+          }
           className="flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1 text-left transition-colors hover:bg-white/70"
         >
           <CalendarClock className="h-4 w-4 shrink-0 text-[#0078D4]" />
           <div className="hidden leading-tight sm:block">
             <div className="text-[11px] font-semibold text-slate-800">{period.label}</div>
-            <div className="text-[10px] text-slate-500">{diffConfig.displayTitle}</div>
+            <div className="text-[10px] text-slate-500">
+              <span>{diffConfig.displayTitle}</span>
+              {hasShiftModifier && (
+                <span className="font-medium" style={{ color: modifierConfig.badgeColor }}>
+                  {' · '}
+                  {modifierConfig.shortLabel}
+                </span>
+              )}
+            </div>
           </div>
         </button>
 
@@ -178,15 +199,32 @@ export function Taskbar() {
         {startOpen && (
           <div className="win11-acrylic-card win11-window-shadow absolute bottom-14 left-1/2 z-[920] w-[360px] -translate-x-1/2 rounded-xl border border-slate-300/90 text-slate-800">
             <div className="border-b border-slate-200/90 px-4 py-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="text-sm font-semibold text-slate-900">James McCloud</div>
                   <div className="text-xs text-slate-500">
                     {diffConfig.displayTitle} • {period.label}
                   </div>
+                  {hasShiftModifier && (
+                    <span
+                      title={modifierConfig.subtitle}
+                      className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700"
+                    >
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: modifierConfig.badgeColor }}
+                      />
+                      <span>{modifierConfig.shortLabel}</span>
+                      {modifierConfig.scoreMultiplier > 1 && (
+                        <span className="font-mono font-semibold text-slate-900">
+                          {modifierConfig.scoreMultiplier.toFixed(2)}x
+                        </span>
+                      )}
+                    </span>
+                  )}
                 </div>
                 <span
-                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-700"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-700"
                 >
                   <span
                     className="h-2 w-2 rounded-full"
@@ -202,7 +240,7 @@ export function Taskbar() {
                 <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   Pinned Workspace Apps
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-4 gap-1.5">
                   {APP_ORDER.map((app) => {
                     const meta = APP_REGISTRY[app];
                     return (
@@ -214,11 +252,14 @@ export function Taskbar() {
                           focusApp(app);
                           setStartOpen(false);
                         }}
-                        className="flex flex-col items-center gap-1 rounded-lg border border-transparent p-2 text-center transition-colors hover:border-slate-200 hover:bg-slate-100/90"
+                        className="flex flex-col items-center gap-1 rounded-lg border border-transparent px-1.5 py-2 text-center transition-colors hover:border-slate-200 hover:bg-slate-100/90"
                       >
                         <AppIcon app={app} size={22} />
-                        <span className="text-[11px] font-medium text-slate-700">
+                        <span className="text-[11px] font-medium leading-tight text-slate-700">
                           {meta.shortLabel}
+                        </span>
+                        <span className="font-mono text-[9px] text-slate-400">
+                          Ctrl+{meta.shortcutKey}
                         </span>
                       </button>
                     );
@@ -235,7 +276,7 @@ export function Taskbar() {
                   <div className="flex items-center justify-between">
                     <dt>Switch / open apps</dt>
                     <dd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
-                      Ctrl + 1..6
+                      Ctrl + 1..7
                     </dd>
                   </div>
                   <div className="flex items-center justify-between">

@@ -78,6 +78,21 @@ export function AppIcon({ app, size = 20, className }: AppIconProps) {
           <path d="M5.5 17.5L4.5 20.4L8.4 18H5.5Z" fill="#4B4D8F" />
         </svg>
       );
+    case 'slides':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+          <circle cx="13.5" cy="12" r="8.2" fill="#B7472A" />
+          <path d="M13.5 12V3.8A8.2 8.2 0 0 0 5.3 12H13.5Z" fill="#D24726" />
+          <path d="M13.5 12H21.7A8.2 8.2 0 0 0 13.5 3.8V12Z" fill="#F3A683" />
+          <rect x="2" y="7.2" width="10" height="9.6" rx="1.8" fill="#8F311B" stroke="#FFFFFF" strokeWidth="0.6" />
+          <path
+            fillRule="evenodd"
+            clipRule="evenodd"
+            d="M4.95 9.5H7.4C8.52 9.5 9.2 10.12 9.2 11.12C9.2 12.14 8.5 12.76 7.35 12.76H6.13V14.5H4.95V9.5ZM6.13 10.48V11.8H7.21C7.75 11.8 8.05 11.54 8.05 11.13C8.05 10.72 7.75 10.48 7.21 10.48H6.13Z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
     case 'notepad':
       return (
         <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>

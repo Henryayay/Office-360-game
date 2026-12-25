@@ -9,6 +9,7 @@ import { ChatApp } from '../apps/ChatApp';
 import { MailApp } from '../apps/MailApp';
 import { NotepadApp } from '../apps/NotepadApp';
 import { SheetsApp } from '../apps/SheetsApp';
+import { SlidesApp } from '../apps/SlidesApp';
 import { WorkHubPopover } from '../apps/WorkHubPopover';
 import { AppIcon } from './AppIcon';
 import { ShiftEndOverlay } from './ShiftEndOverlay';
@@ -19,7 +20,13 @@ import { WindowFrame } from './WindowFrame';
 import { WindowsUpdateDialog } from './WindowsUpdateDialog';
 
 function isTaskApp(app: AppId): app is TaskAppId {
-  return app === 'mail' || app === 'sheets' || app === 'calendar' || app === 'chat';
+  return (
+    app === 'mail' ||
+    app === 'sheets' ||
+    app === 'calendar' ||
+    app === 'chat' ||
+    app === 'slides'
+  );
 }
 
 export function DesktopShell() {
@@ -78,7 +85,7 @@ export function DesktopShell() {
     <div className="win11-wallpaper relative h-screen w-screen overflow-hidden select-none">
       <nav
         aria-label="Desktop shortcuts"
-        className="absolute top-3 left-3 z-[1] flex flex-col gap-1.5"
+        className="absolute top-2.5 left-3 z-[1] flex flex-col gap-1"
       >
         {APP_ORDER.map((app) => {
           const meta = APP_REGISTRY[app];
@@ -93,7 +100,7 @@ export function DesktopShell() {
               }}
               onDoubleClick={() => openApp(app)}
               title={`${meta.title} (Ctrl+${meta.shortcutKey})`}
-              className="group relative flex w-20 flex-col items-center gap-1 rounded-md border border-transparent px-1.5 py-2 text-center transition-colors hover:border-white/50 hover:bg-white/35 focus-visible:bg-white/40"
+              className="group relative flex w-20 flex-col items-center gap-1 rounded-md border border-transparent px-1.5 py-1.5 text-center transition-colors hover:border-white/50 hover:bg-white/35 focus-visible:bg-white/40"
             >
               <div className="relative flex h-10 w-10 items-center justify-center rounded-lg bg-white/80 shadow-xs ring-1 ring-slate-300/60 transition-transform duration-150 group-hover:scale-[1.03]">
                 <AppIcon app={app} size={24} />
@@ -125,6 +132,10 @@ export function DesktopShell() {
 
       <WindowFrame app="chat">
         <ChatApp />
+      </WindowFrame>
+
+      <WindowFrame app="slides">
+        <SlidesApp />
       </WindowFrame>
 
       <WindowFrame app="notepad">

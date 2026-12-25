@@ -12,6 +12,8 @@ import {
 import {
   DIFFICULTY_CONFIG,
   DIFFICULTY_ORDER,
+  SHIFT_MODIFIER_CONFIG,
+  SHIFT_MODIFIER_ORDER,
   type DifficultyId,
   type ShiftGrade,
 } from '../../domain/types';
@@ -61,6 +63,8 @@ function gradeBadgeClass(grade: ShiftGrade): string {
 
 export function LockScreen() {
   const initialDifficulty = useGameStore((s) => s.sim.difficulty);
+  const selectedModifier = useGameStore((s) => s.sim.modifier);
+  const setShiftModifier = useGameStore((s) => s.setShiftModifier);
   const leaderboard = useGameStore((s) => s.leaderboard);
   const clearLeaderboard = useGameStore((s) => s.clearLeaderboard);
 
@@ -68,30 +72,32 @@ export function LockScreen() {
   const [showHistory, setShowHistory] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<DifficultyId | 'all'>('all');
 
+  const activeModifierConfig = SHIFT_MODIFIER_CONFIG[selectedModifier];
+
   const filteredEntries =
     historyFilter === 'all'
       ? leaderboard
       : leaderboard.filter((entry) => entry.difficulty === historyFilter);
 
   const handleSignIn = () => {
-    useGameStore.getState().startShift(selectedDifficulty);
+    useGameStore.getState().startShift(selectedDifficulty, selectedModifier);
   };
 
   return (
-    <div className="win11-lockscreen-wallpaper relative flex h-screen w-screen flex-col items-center justify-between overflow-hidden px-6 py-8 text-slate-900">
-      <header className="mt-2 flex flex-col items-center text-center text-white drop-shadow-sm">
-        <div className="text-7xl font-light tracking-tight leading-none">9:00 AM</div>
-        <div className="mt-2 text-base font-normal text-sky-100/95">
+    <div className="win11-lockscreen-wallpaper relative flex h-screen w-screen flex-col items-center justify-between overflow-hidden px-6 py-5 text-slate-900">
+      <header className="flex flex-col items-center text-center text-white drop-shadow-sm">
+        <div className="text-6xl font-light tracking-tight leading-none">9:00 AM</div>
+        <div className="mt-1.5 text-sm font-normal text-sky-100/95">
           Friday, December 25, 2026
         </div>
-        <div className="mt-1 flex items-center gap-1.5 text-xs text-sky-200/80">
+        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-sky-200/80">
           <ShieldCheck className="h-3.5 w-3.5" />
           <span>Northwind Enterprise SSO • DESKTOP-OPS-4082</span>
         </div>
       </header>
 
-      <main className="win11-acrylic-card w-full max-w-[560px] rounded-xl border border-white/60 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-3.5">
+      <main className="win11-acrylic-card w-full max-w-[580px] rounded-xl border border-white/60 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-200/90 text-slate-600 ring-1 ring-slate-300">
               <User className="h-5 w-5" />
@@ -124,9 +130,9 @@ export function LockScreen() {
         </div>
 
         {!showHistory ? (
-          <div className="space-y-4 p-5">
+          <div className="space-y-3 p-4">
             <div>
-              <div className="mb-2 flex items-center justify-between">
+              <div className="mb-1.5 flex items-center justify-between">
                 <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                   Select Workspace Role
                 </span>
@@ -143,7 +149,7 @@ export function LockScreen() {
                       key={id}
                       type="button"
                       onClick={() => setSelectedDifficulty(id)}
-                      className={`group flex flex-col justify-between rounded-lg border p-3 text-left transition-all ${
+                      className={`group flex flex-col justify-between rounded-lg border p-2.5 text-left transition-all ${
                         isSelected
                           ? 'border-[#0078D4] bg-[#EFF6FC] ring-1 ring-[#0078D4]/40'
                           : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/80'
@@ -157,8 +163,8 @@ export function LockScreen() {
                           <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0078D4]" />
                         )}
                       </div>
-                      <p className="mt-1 text-xs leading-snug text-slate-600">{cfg.subtitle}</p>
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <p className="mt-0.5 text-[11px] leading-snug text-slate-600">{cfg.subtitle}</p>
+                      <div className="mt-2 flex flex-wrap items-center gap-1 text-[10px]">
                         <span
                           className={`rounded border px-1.5 py-0.5 font-semibold ${hint.badgeClass}`}
                         >
@@ -177,7 +183,59 @@ export function LockScreen() {
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 border-t border-slate-200/80 pt-4">
+            <div className="border-t border-slate-200/80 pt-3">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  Shift Focus
+                </span>
+                <span className="text-[11px] font-medium text-slate-600">
+                  {activeModifierConfig.label}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                {SHIFT_MODIFIER_ORDER.map((id) => {
+                  const cfg = SHIFT_MODIFIER_CONFIG[id];
+                  const isSelected = selectedModifier === id;
+                  const bonusPct = Math.round((cfg.scoreMultiplier - 1) * 100);
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setShiftModifier(id)}
+                      className={`flex flex-col items-start justify-between gap-1 rounded-lg border px-2.5 py-2 text-left transition-all ${
+                        isSelected
+                          ? 'border-[#0078D4] bg-[#EFF6FC] ring-1 ring-[#0078D4]/35'
+                          : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/80'
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-1">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: cfg.badgeColor }}
+                        />
+                        {bonusPct > 0 ? (
+                          <span className="rounded bg-amber-50 px-1 py-0.2 font-mono text-[10px] font-semibold text-amber-800 ring-1 ring-amber-200/90">
+                            +{bonusPct}%
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-medium text-slate-400">1.0x</span>
+                        )}
+                      </div>
+                      <span className="w-full truncate text-[11px] font-semibold text-slate-800">
+                        {cfg.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="mt-1.5 truncate text-[11px] text-slate-600" title={activeModifierConfig.subtitle}>
+                {activeModifierConfig.subtitle}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-slate-200/80 pt-3">
               <div className="flex items-center gap-2 text-xs text-slate-500">
                 <Lock className="h-3.5 w-3.5 text-slate-400" />
                 <span>Domain credentials verified via Azure AD</span>
@@ -257,40 +315,60 @@ export function LockScreen() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredEntries.map((entry) => (
-                      <tr key={entry.id} className="hover:bg-slate-50/80">
-                        <td className="px-3 py-2 font-medium text-slate-800">
-                          {DIFFICULTY_CONFIG[entry.difficulty].displayTitle}
-                        </td>
-                        <td className="px-2 py-2 text-center">
-                          <span
-                            className={`inline-block min-w-[22px] rounded border px-1.5 py-0.5 text-[11px] font-semibold ${gradeBadgeClass(
-                              entry.grade
-                            )}`}
-                          >
-                            {entry.grade}
-                          </span>
-                        </td>
-                        <td className="px-2 py-2 text-right font-mono text-slate-800">
-                          {entry.score.toLocaleString()}
-                        </td>
-                        <td className="px-2 py-2 text-right text-slate-600">{entry.avgWpm}</td>
-                        <td className="px-2 py-2 text-right text-slate-600">
-                          {entry.accuracyPct}%
-                        </td>
-                        <td className="px-3 py-2 text-right">
-                          <span
-                            className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                              entry.survived
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : 'bg-rose-50 text-rose-700'
-                            }`}
-                          >
-                            {entry.survived ? 'Clocked Out' : 'Terminated'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {filteredEntries.map((entry) => {
+                      const entryModifier =
+                        entry.modifier && entry.modifier !== 'standard'
+                          ? SHIFT_MODIFIER_CONFIG[entry.modifier]
+                          : null;
+                      return (
+                        <tr key={entry.id} className="hover:bg-slate-50/80">
+                          <td className="px-3 py-2 font-medium text-slate-800">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{DIFFICULTY_CONFIG[entry.difficulty].displayTitle}</span>
+                              {entryModifier && (
+                                <span
+                                  title={entryModifier.label}
+                                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.2 text-[10px] font-medium text-slate-700"
+                                >
+                                  <span
+                                    className="h-1.5 w-1.5 rounded-full"
+                                    style={{ backgroundColor: entryModifier.badgeColor }}
+                                  />
+                                  <span>{entryModifier.shortLabel}</span>
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-2 py-2 text-center">
+                            <span
+                              className={`inline-block min-w-[22px] rounded border px-1.5 py-0.5 text-[11px] font-semibold ${gradeBadgeClass(
+                                entry.grade
+                              )}`}
+                            >
+                              {entry.grade}
+                            </span>
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono text-slate-800">
+                            {entry.score.toLocaleString()}
+                          </td>
+                          <td className="px-2 py-2 text-right text-slate-600">{entry.avgWpm}</td>
+                          <td className="px-2 py-2 text-right text-slate-600">
+                            {entry.accuracyPct}%
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <span
+                              className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                entry.survived
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-rose-50 text-rose-700'
+                              }`}
+                            >
+                              {entry.survived ? 'Clocked Out' : 'Terminated'}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
