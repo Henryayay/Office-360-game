@@ -6,7 +6,9 @@ import {
   KPI_TIERS,
   POLYOMINO_SHAPES,
   SHIFT_DURATION_MINUTES,
+  SHIFT_MODIFIER_CONFIG,
   SHIFT_START_HOUR,
+  SLIDE_SNAP_TOLERANCE_PX,
   WORKDAY_SCHEDULE,
   formatHourRow,
   rotateShapeCells,
@@ -25,9 +27,12 @@ import {
   type ScheduledSurprise,
   type SheetTask,
   type ShiftGrade,
+  type ShiftModifierId,
   type ShiftStats,
   type SimulationEvent,
   type SimulationState,
+  type SlideFixPayload,
+  type SlideTask,
   type SurpriseEventKind,
   type TaskAppId,
   type ToolId,
@@ -41,10 +46,12 @@ import {
   INITIAL_FIXED_CALENDAR_CELLS,
   MAIL_TEMPLATES,
   SHEET_TEMPLATES,
+  SLIDE_TEMPLATES,
   createOnboardingCalendarTask,
   createOnboardingChatTask,
   createOnboardingMailTask,
   createOnboardingSheetTask,
+  createOnboardingSlideTask,
 } from './contentBank';
 
 export { formatHourRow, rotateShapeCells };
@@ -104,6 +111,12 @@ export interface ChatCrossAppResult extends SimulationStepResult {
   accepted: boolean;
 }
 
+export interface SlideFixResult extends SimulationStepResult {
+  accepted: boolean;
+  completed: boolean;
+  reason?: string;
+}
+
 export interface ToolActivationResult extends SimulationStepResult {
   activated: boolean;
   reason?: string;
@@ -156,6 +169,7 @@ function createEmptyStats(): ShiftStats {
     calendarLinesCleared: 0,
     chatsResolved: 0,
     crossAppResolved: 0,
+    slidesPolished: 0,
     phishingCaught: 0,
     surprisesCompleted: 0,
     currentStreak: 0,
@@ -297,6 +311,7 @@ export function getUnreadCounts(state: SimulationState): Record<TaskAppId, numbe
     sheets: 0,
     calendar: 0,
     chat: 0,
+    slides: 0,
   };
   for (const task of state.tasks) {
     if (task.status === 'pending') {
@@ -608,6 +623,12 @@ function describeTaskForToast(task: OfficeTask): {
         body: task.message.length > 80 ? `${task.message.slice(0, 77)}...` : task.message,
         urgency: task.kind === 'cross_app' ? 'high' : 'normal',
       };
+    case 'slides':
+      return {
+        title: `Slides 365: ${task.deckName}`,
+        body: `Slide ${task.slideNumber} — ${task.slideTitle}`,
+        urgency: 'normal',
+      };
   }
 }
 
@@ -621,6 +642,8 @@ function taskMissedTitle(task: OfficeTask): string {
       return task.title;
     case 'chat':
       return `Message from ${task.sender}`;
+    case 'slides':
+      return `${task.deckName} (Slide ${task.slideNumber})`;
   }
 }
 
@@ -631,11 +654,15 @@ function spawnMailTask(state: SimulationState, rng: Rng): { state: SimulationSta
   ).length;
   const phishingPool = MAIL_TEMPLATES.filter((m) => m.mailKind === 'phishing');
   const legitPool = MAIL_TEMPLATES.filter((m) => m.mailKind !== 'phishing');
+  const phishingChance = Math.min(
+    0.85,
+    0.22 + SHIFT_MODIFIER_CONFIG[state.modifier].phishingChanceBonus
+  );
   const spawnPhishing =
     state.onboardingStep === 'done' &&
     pendingPhishing < 2 &&
     phishingPool.length > 0 &&
-    rng() < 0.22;
+    rng() < phishingChance;
 
   const tpl = pickFromPool(spawnPhishing ? phishingPool : legitPool, state.usedContentIds, rng);
   const { id, nextSequenceId } = nextId(state, 'mail');
@@ -850,33 +877,72 @@ function spawnChatTask(
   };
 }
 
+const TASK_APP_POOL: readonly TaskAppId[] = ['mail', 'sheets', 'calendar', 'chat', 'slides'];
+
+function spawnSlideTask(
+  state: SimulationState,
+  rng: Rng
+): { state: SimulationState; task: SlideTask } {
+  const config = DIFFICULTY_CONFIG[state.difficulty];
+  const tpl = pickFromPool(SLIDE_TEMPLATES, state.usedContentIds, rng);
+  const { id, nextSequenceId } = nextId(state, 'slide');
+  const sla = Math.round(tpl.slaMinutes * config.slaMultiplier);
+  const task: SlideTask = {
+    id,
+    app: 'slides',
+    deckName: tpl.deckName,
+    slideNumber: tpl.slideNumber,
+    slideTitle: tpl.slideTitle,
+    presenter: tpl.presenter,
+    issueKind: tpl.issueKind,
+    instruction: tpl.instruction,
+    elements: tpl.elements.map((el) => ({
+      ...el,
+      typoSuggestions: el.typoSuggestions ? [...el.typoSuggestions] : undefined,
+      chartOptions: el.chartOptions ? el.chartOptions.map((opt) => ({ ...opt })) : undefined,
+    })),
+    createdAtMin: state.shiftMinutes,
+    dueAtMin: Math.min(SHIFT_DURATION_MINUTES + 15, state.shiftMinutes + sla),
+    status: 'pending',
+  };
+  return {
+    task,
+    state: {
+      ...state,
+      nextSequenceId,
+      tasks: [...state.tasks, task],
+      usedContentIds: [...state.usedContentIds, tpl.templateId],
+    },
+  };
+}
+
+function sampleTaskApp(modifier: ShiftModifierId, excludeChat: boolean, rng: Rng): TaskAppId {
+  const weights = SHIFT_MODIFIER_CONFIG[modifier].spawnWeights;
+  const eligible = excludeChat ? TASK_APP_POOL.filter((app) => app !== 'chat') : TASK_APP_POOL;
+  let totalWeight = 0;
+  for (const app of eligible) {
+    totalWeight += weights[app];
+  }
+  let cursor = rng() * totalWeight;
+  for (const app of eligible) {
+    cursor -= weights[app];
+    if (cursor < 0) {
+      return app;
+    }
+  }
+  return eligible[eligible.length - 1]!;
+}
+
 function spawnNextRandomTask(
   state: SimulationState,
   rng: Rng
 ): { state: SimulationState; task: OfficeTask } {
   const dndActive = state.tools.dnd.activeRemainingSec > 0;
-  const roll = rng();
-  let chosen: TaskAppId;
-  if (dndActive) {
-    if (roll < 0.42) {
-      chosen = 'mail';
-    } else if (roll < 0.72) {
-      chosen = 'sheets';
-    } else {
-      chosen = 'calendar';
-    }
-  } else {
-    if (roll < 0.32) {
-      chosen = 'mail';
-    } else if (roll < 0.54) {
-      chosen = 'sheets';
-    } else if (roll < 0.78) {
-      chosen = 'calendar';
-    } else {
-      chosen = 'chat';
-    }
-  }
+  const chosen = sampleTaskApp(state.modifier, dndActive, rng);
 
+  if (chosen === 'slides') {
+    return spawnSlideTask(state, rng);
+  }
   if (chosen === 'calendar') {
     const calResult = spawnCalendarTask(state, rng);
     if (calResult) {
@@ -897,10 +963,14 @@ function spawnNextRandomTask(
   return spawnMailTask(state, rng);
 }
 
-export function createLockScreenSimulation(difficulty: DifficultyId = 'intern'): SimulationState {
+export function createLockScreenSimulation(
+  difficulty: DifficultyId = 'intern',
+  modifier: ShiftModifierId = 'standard'
+): SimulationState {
   return {
     phase: 'lockscreen',
     difficulty,
+    modifier,
     shiftMinutes: 0,
     elapsedRealSec: 0,
     kpiScore: INITIAL_KPI_SCORE,
@@ -923,12 +993,14 @@ export function createLockScreenSimulation(difficulty: DifficultyId = 'intern'):
 
 export function createInitialSimulation(
   difficulty: DifficultyId,
-  rng: Rng = Math.random
+  rng: Rng = Math.random,
+  modifier: ShiftModifierId = 'standard'
 ): SimulationState {
   const config = DIFFICULTY_CONFIG[difficulty];
   const base: SimulationState = {
     phase: 'active',
     difficulty,
+    modifier,
     shiftMinutes: 0,
     elapsedRealSec: 0,
     kpiScore: INITIAL_KPI_SCORE,
@@ -959,9 +1031,14 @@ export function createInitialSimulation(
   }
 
   const withMail = spawnMailTask(base, rng).state;
-  const withSheet = spawnSheetTask(withMail, rng).state;
-  const withCal = spawnCalendarTask(withSheet, rng);
-  return withCal ? withCal.state : withSheet;
+  if (modifier === 'pitch_crunch') {
+    return spawnSlideTask(withMail, rng).state;
+  }
+  if (modifier === 'calendar_blitz') {
+    const withCal = spawnCalendarTask(withMail, rng);
+    return withCal ? withCal.state : withMail;
+  }
+  return spawnSheetTask(withMail, rng).state;
 }
 
 function advanceOnboardingStep(
@@ -976,7 +1053,8 @@ function advanceOnboardingStep(
     mail_intro: 'sheets_intro',
     sheets_intro: 'calendar_intro',
     calendar_intro: 'chat_intro',
-    chat_intro: 'done',
+    chat_intro: 'slides_intro',
+    slides_intro: 'done',
   };
 
   const nextStep = transitionMap[state.onboardingStep];
@@ -1042,6 +1120,25 @@ function advanceOnboardingStep(
     };
   }
 
+  if (nextStep === 'slides_intro') {
+    const { id, nextSequenceId } = nextId(state, 'onboard-slide');
+    const task = createOnboardingSlideTask(id, state.shiftMinutes);
+    events.push({
+      kind: 'task_spawned',
+      taskId: task.id,
+      app: task.app,
+      title: 'Slides 365: Henry Wong',
+      body: `${task.deckName} — Align the offset KPI card to Smart Guides`,
+      urgency: 'normal',
+    });
+    return {
+      ...state,
+      onboardingStep: nextStep,
+      nextSequenceId,
+      tasks: [...state.tasks, task],
+    };
+  }
+
   return {
     ...state,
     onboardingStep: 'done',
@@ -1082,8 +1179,9 @@ function applyTaskSuccess(
 ): SimulationState {
   const newStreak = state.stats.currentStreak + 1;
   const streakBonus = Math.min(140, Math.max(0, newStreak - 1) * 15);
-  const multiplier = getActiveScoreMultiplier(state.activeBuffs);
-  const totalPoints = Math.round((basePoints + streakBonus) * multiplier);
+  const buffMultiplier = getActiveScoreMultiplier(state.activeBuffs);
+  const modifierMultiplier = SHIFT_MODIFIER_CONFIG[state.modifier].scoreMultiplier;
+  const totalPoints = Math.round((basePoints + streakBonus) * buffMultiplier * modifierMultiplier);
   let nextKpi = clampKpi(state.kpiScore + kpiGain);
   let extraScore = 0;
   let extraSurprisesCompleted = 0;
@@ -2166,6 +2264,182 @@ export function resolveChatCrossApp(
 
 function targetHasExpectedValue(task: ChatTask): boolean {
   return typeof task.expectedValue === 'string' && task.expectedValue.length > 0;
+}
+
+export function resolveSlideElement(
+  state: SimulationState,
+  taskId: string,
+  elementId: string,
+  payload: SlideFixPayload
+): SlideFixResult {
+  if (state.phase !== 'active') {
+    return {
+      state,
+      events: [],
+      accepted: false,
+      completed: false,
+      reason: 'Shift is not active.',
+    };
+  }
+
+  const target = state.tasks.find(
+    (t): t is SlideTask => t.id === taskId && t.app === 'slides' && t.status === 'pending'
+  );
+  if (!target) {
+    return {
+      state,
+      events: [],
+      accepted: false,
+      completed: false,
+      reason: 'Slide deck not found.',
+    };
+  }
+
+  const elementIndex = target.elements.findIndex(
+    (el) => el.id === elementId && el.interactive && !el.resolved
+  );
+  if (elementIndex === -1) {
+    return {
+      state,
+      events: [],
+      accepted: false,
+      completed: false,
+      reason: 'Slide element is already resolved or not editable.',
+    };
+  }
+
+  const element = target.elements[elementIndex]!;
+  let resolvedElement = element;
+
+  if (payload.kind === 'align') {
+    if (
+      element.issueKind !== 'align_element' ||
+      typeof element.targetX !== 'number' ||
+      typeof element.targetY !== 'number' ||
+      !Number.isFinite(payload.x) ||
+      !Number.isFinite(payload.y)
+    ) {
+      return {
+        state,
+        events: [],
+        accepted: false,
+        completed: false,
+        reason: 'Align closer to the pink Smart Guides.',
+      };
+    }
+    const withinX = Math.abs(payload.x - element.targetX) <= SLIDE_SNAP_TOLERANCE_PX;
+    const withinY = Math.abs(payload.y - element.targetY) <= SLIDE_SNAP_TOLERANCE_PX;
+    if (!withinX || !withinY) {
+      return {
+        state,
+        events: [],
+        accepted: false,
+        completed: false,
+        reason: 'Align closer to the pink Smart Guides.',
+      };
+    }
+    resolvedElement = {
+      ...element,
+      x: element.targetX,
+      y: element.targetY,
+      resolved: true,
+    };
+  } else if (payload.kind === 'insert_chart') {
+    if (element.issueKind !== 'insert_chart' || !element.chartOptions) {
+      return {
+        state,
+        events: [],
+        accepted: false,
+        completed: false,
+        reason: 'That chart does not match the slide topic.',
+      };
+    }
+    const option = element.chartOptions.find((opt) => opt.id === payload.optionId);
+    if (!option || !option.correct) {
+      return {
+        state,
+        events: [],
+        accepted: false,
+        completed: false,
+        reason: 'That chart does not match the slide topic.',
+      };
+    }
+    resolvedElement = {
+      ...element,
+      kind: 'chart',
+      label: option.label,
+      bodyText: option.subtitle,
+      chartVisual: option.visual,
+      resolved: true,
+    };
+  } else {
+    if (
+      element.issueKind !== 'fix_typo' ||
+      typeof element.correctWord !== 'string' ||
+      typeof element.typoWord !== 'string'
+    ) {
+      return {
+        state,
+        events: [],
+        accepted: false,
+        completed: false,
+        reason: 'Check spelling and try again.',
+      };
+    }
+    const normalizedInput = payload.text.trim().toLowerCase();
+    const normalizedExpected = element.correctWord.trim().toLowerCase();
+    if (normalizedInput !== normalizedExpected) {
+      return {
+        state,
+        events: [],
+        accepted: false,
+        completed: false,
+        reason: 'Check spelling and try again.',
+      };
+    }
+    resolvedElement = {
+      ...element,
+      bodyText: element.bodyText.replace(element.typoWord, element.correctWord),
+      resolved: true,
+    };
+  }
+
+  const updatedElements = target.elements.map((el, idx) =>
+    idx === elementIndex ? resolvedElement : el
+  );
+  const allResolved = updatedElements.every((el) => !el.interactive || el.resolved);
+  const updatedTask: SlideTask = {
+    ...target,
+    elements: updatedElements,
+    status: allResolved ? 'completed' : 'pending',
+  };
+
+  let nextState: SimulationState = {
+    ...state,
+    tasks: state.tasks.map((t) => (t.id === taskId ? updatedTask : t)),
+  };
+
+  const events: SimulationEvent[] = [];
+  if (allResolved) {
+    nextState = {
+      ...nextState,
+      stats: {
+        ...nextState.stats,
+        slidesPolished: nextState.stats.slidesPolished + 1,
+      },
+    };
+    nextState = applyTaskSuccess(nextState, 'slides', taskId, 240, 6, events);
+    if (nextState.onboardingStep === 'slides_intro' && taskId.startsWith('onboard-')) {
+      nextState = advanceOnboardingStep(nextState, events);
+    }
+  }
+
+  return {
+    state: nextState,
+    events,
+    accepted: true,
+    completed: allResolved,
+  };
 }
 
 export function activateTool(state: SimulationState, toolId: ToolId): ToolActivationResult {

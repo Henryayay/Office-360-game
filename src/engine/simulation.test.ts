@@ -7,6 +7,10 @@ import {
   INITIAL_KPI_SCORE,
   POLYOMINO_SHAPES,
   SHIFT_DURATION_MINUTES,
+  SHIFT_MODIFIER_CONFIG,
+  SLIDE_CANVAS_HEIGHT,
+  SLIDE_CANVAS_WIDTH,
+  SLIDE_SNAP_TOLERANCE_PX,
   formatHourRow,
   rotateShapeCells,
   type CalendarTask,
@@ -14,6 +18,7 @@ import {
   type MailTask,
   type SheetTask,
   type SimulationState,
+  type SlideTask,
 } from '../domain/types';
 import {
   CALENDAR_TEMPLATES,
@@ -22,6 +27,7 @@ import {
   MAIL_TEMPLATES,
   ONBOARDING_NOTEPAD_TEXT,
   SHEET_TEMPLATES,
+  SLIDE_TEMPLATES,
 } from './contentBank';
 import {
   activateTool,
@@ -44,6 +50,7 @@ import {
   reportMailPhishing,
   resolveChatCrossApp,
   resolveChatTriage,
+  resolveSlideElement,
   resolveSurprisePrompt,
   rotateCalendarTask,
   tickSimulation,
@@ -129,13 +136,49 @@ describe('content bank invariants and rebalanced config', () => {
       expect(qualities.has('blunder')).toBe(true);
     }
 
+    expect(SLIDE_TEMPLATES.length).toBe(12);
+    expect(SLIDE_TEMPLATES.filter((s) => s.issueKind === 'align_element').length).toBe(4);
+    expect(SLIDE_TEMPLATES.filter((s) => s.issueKind === 'insert_chart').length).toBe(4);
+    expect(SLIDE_TEMPLATES.filter((s) => s.issueKind === 'fix_typo').length).toBe(4);
+
+    for (const slide of SLIDE_TEMPLATES) {
+      const interactive = slide.elements.filter((el) => el.interactive);
+      expect(interactive.length).toBeGreaterThanOrEqual(1);
+      for (const el of slide.elements) {
+        expect(el.x).toBeGreaterThanOrEqual(0);
+        expect(el.y).toBeGreaterThanOrEqual(0);
+        expect(el.x + el.width).toBeLessThanOrEqual(SLIDE_CANVAS_WIDTH);
+        expect(el.y + el.height).toBeLessThanOrEqual(SLIDE_CANVAS_HEIGHT);
+        if (el.issueKind === 'align_element') {
+          expect(typeof el.targetX).toBe('number');
+          expect(typeof el.targetY).toBe('number');
+          expect(
+            Math.abs(el.x - el.targetX!) > SLIDE_SNAP_TOLERANCE_PX ||
+              Math.abs(el.y - el.targetY!) > SLIDE_SNAP_TOLERANCE_PX
+          ).toBe(true);
+        }
+        if (el.issueKind === 'insert_chart') {
+          expect(el.chartOptions?.length).toBe(3);
+          expect(el.chartOptions?.filter((o) => o.correct).length).toBe(1);
+        }
+        if (el.issueKind === 'fix_typo') {
+          expect(el.typoWord).toBeTruthy();
+          expect(el.correctWord).toBeTruthy();
+          expect(el.bodyText).toContain(el.typoWord!);
+        }
+      }
+    }
+
     expect(ONBOARDING_NOTEPAD_TEXT).toContain('Ctrl+1');
     expect(ONBOARDING_NOTEPAD_TEXT).toContain('Mail 365');
     expect(ONBOARDING_NOTEPAD_TEXT).toContain('Sheets 365');
     expect(ONBOARDING_NOTEPAD_TEXT).toContain('WorkChat');
+    expect(ONBOARDING_NOTEPAD_TEXT).toContain('Slides 365');
+    expect(ONBOARDING_NOTEPAD_TEXT).toContain('Ctrl+1..7');
     expect(ONBOARDING_NOTEPAD_TEXT).not.toContain('OUTLOOK');
     expect(ONBOARDING_NOTEPAD_TEXT).not.toContain('EXCEL');
-    expect(DEFAULT_NOTEPAD_TEXT).toContain('Ctrl+1..6');
+    expect(DEFAULT_NOTEPAD_TEXT).toContain('Ctrl+1..7');
+    expect(DEFAULT_NOTEPAD_TEXT).toContain('Slides 365');
     expect(DEFAULT_NOTEPAD_TEXT).toContain('Report Phish');
   });
 
@@ -1162,8 +1205,330 @@ describe('mid-shift corporate surprise events, active buffs, and hazards', () =>
   });
 });
 
+describe('slides 365 mechanics', () => {
+  it('validates align_element snap tolerance, snaps coordinates, and handles multi-element slides', () => {
+    const base = createInitialSimulation('analyst', makeSeededRng(61));
+    const alignSlide: SlideTask = {
+      id: 'slide-align-test',
+      app: 'slides',
+      deckName: 'FY26_Operating_Plan.pptx',
+      slideNumber: 12,
+      slideTitle: 'FY26 Targets',
+      presenter: 'Hannah Brooks',
+      issueKind: 'align_element',
+      instruction: 'Align both offset KPI cards.',
+      elements: [
+        {
+          id: 'el-card-1',
+          kind: 'kpi_card',
+          label: 'Enterprise ARR',
+          bodyText: '$28.5M',
+          x: 232,
+          y: 178,
+          width: 176,
+          height: 148,
+          interactive: true,
+          issueKind: 'align_element',
+          targetX: 232,
+          targetY: 104,
+          resolved: false,
+        },
+        {
+          id: 'el-card-2',
+          kind: 'kpi_card',
+          label: 'CAC Payback',
+          bodyText: '11.4 Mo',
+          x: 450,
+          y: 168,
+          width: 176,
+          height: 148,
+          interactive: true,
+          issueKind: 'align_element',
+          targetX: 428,
+          targetY: 104,
+          resolved: false,
+        },
+      ],
+      createdAtMin: 0,
+      dueAtMin: 120,
+      status: 'pending',
+    };
+
+    const state: SimulationState = { ...base, kpiScore: 70, tasks: [alignSlide] };
+
+    const farDrop = resolveSlideElement(state, 'slide-align-test', 'el-card-1', {
+      kind: 'align',
+      x: 232,
+      y: 104 + SLIDE_SNAP_TOLERANCE_PX + 1,
+    });
+    expect(farDrop.accepted).toBe(false);
+    expect(farDrop.completed).toBe(false);
+    expect(farDrop.reason).toContain('Smart Guides');
+
+    const firstSnap = resolveSlideElement(state, 'slide-align-test', 'el-card-1', {
+      kind: 'align',
+      x: 244,
+      y: 118,
+    });
+    expect(firstSnap.accepted).toBe(true);
+    expect(firstSnap.completed).toBe(false);
+    const midSlide = firstSnap.state.tasks.find((t): t is SlideTask => t.id === 'slide-align-test')!;
+    expect(midSlide.status).toBe('pending');
+    expect(midSlide.elements[0]?.x).toBe(232);
+    expect(midSlide.elements[0]?.y).toBe(104);
+    expect(midSlide.elements[0]?.resolved).toBe(true);
+
+    const secondSnap = resolveSlideElement(firstSnap.state, 'slide-align-test', 'el-card-2', {
+      kind: 'align',
+      x: 412,
+      y: 92,
+    });
+    expect(secondSnap.accepted).toBe(true);
+    expect(secondSnap.completed).toBe(true);
+    const doneSlide = secondSnap.state.tasks.find(
+      (t): t is SlideTask => t.id === 'slide-align-test'
+    )!;
+    expect(doneSlide.status).toBe('completed');
+    expect(doneSlide.elements[1]?.x).toBe(428);
+    expect(doneSlide.elements[1]?.y).toBe(104);
+    expect(secondSnap.state.stats.slidesPolished).toBe(1);
+    expect(secondSnap.state.stats.tasksCompleted).toBe(1);
+    expect(secondSnap.state.stats.score).toBe(240);
+    expect(secondSnap.state.kpiScore).toBe(76);
+  });
+
+  it('rejects distractor charts and inserts the matching chart visual cleanly', () => {
+    const base = createInitialSimulation('analyst', makeSeededRng(62));
+    const chartSlide: SlideTask = {
+      id: 'slide-chart-test',
+      app: 'slides',
+      deckName: 'Q4_Growth_Pitch.pptx',
+      slideNumber: 3,
+      slideTitle: 'Quarterly ARR Growth',
+      presenter: 'Hannah Brooks',
+      issueKind: 'insert_chart',
+      instruction: 'Insert the matching ARR growth chart.',
+      elements: [
+        {
+          id: 'el-slot',
+          kind: 'placeholder',
+          label: 'Insert Matching Chart',
+          bodyText: 'Missing visual',
+          x: 268,
+          y: 104,
+          width: 336,
+          height: 228,
+          interactive: true,
+          issueKind: 'insert_chart',
+          chartOptions: [
+            {
+              id: 'opt-wrong',
+              label: 'Pantry Spend',
+              subtitle: 'Cold brew breakdown',
+              visual: 'bar_cost',
+              correct: false,
+            },
+            {
+              id: 'opt-right',
+              label: 'Quarterly ARR Growth',
+              subtitle: 'Q1 $4.1M -> Q4 $6.8M',
+              visual: 'bar_growth',
+              correct: true,
+            },
+          ],
+          resolved: false,
+        },
+      ],
+      createdAtMin: 0,
+      dueAtMin: 120,
+      status: 'pending',
+    };
+
+    const state: SimulationState = { ...base, tasks: [chartSlide] };
+
+    const wrongRes = resolveSlideElement(state, 'slide-chart-test', 'el-slot', {
+      kind: 'insert_chart',
+      optionId: 'opt-wrong',
+    });
+    expect(wrongRes.accepted).toBe(false);
+    expect(wrongRes.completed).toBe(false);
+    expect(wrongRes.reason).toContain('does not match');
+
+    const rightRes = resolveSlideElement(state, 'slide-chart-test', 'el-slot', {
+      kind: 'insert_chart',
+      optionId: 'opt-right',
+    });
+    expect(rightRes.accepted).toBe(true);
+    expect(rightRes.completed).toBe(true);
+    const updated = rightRes.state.tasks.find((t): t is SlideTask => t.id === 'slide-chart-test')!;
+    expect(updated.status).toBe('completed');
+    expect(updated.elements[0]?.kind).toBe('chart');
+    expect(updated.elements[0]?.chartVisual).toBe('bar_growth');
+    expect(updated.elements[0]?.label).toBe('Quarterly ARR Growth');
+    expect(rightRes.state.stats.slidesPolished).toBe(1);
+  });
+
+  it('rejects wrong typo fixes and replaces headline typo case-insensitively', () => {
+    const base = createInitialSimulation('analyst', makeSeededRng(63));
+    const typoSlide: SlideTask = {
+      id: 'slide-typo-test',
+      app: 'slides',
+      deckName: 'Q4_Board_Summary.pptx',
+      slideNumber: 2,
+      slideTitle: 'Q4 Revenue Forecast',
+      presenter: 'David Park',
+      issueKind: 'fix_typo',
+      instruction: 'Fix the misspelled headline word.',
+      elements: [
+        {
+          id: 'el-head',
+          kind: 'headline',
+          label: 'Board Headline',
+          bodyText: 'Q4 Reveune Forecast & Guidance',
+          x: 36,
+          y: 24,
+          width: 568,
+          height: 56,
+          interactive: true,
+          issueKind: 'fix_typo',
+          typoWord: 'Reveune',
+          correctWord: 'Revenue',
+          typoSuggestions: ['Revenue', 'Revue', 'Revamp'],
+          resolved: false,
+        },
+      ],
+      createdAtMin: 0,
+      dueAtMin: 120,
+      status: 'pending',
+    };
+
+    const state: SimulationState = { ...base, tasks: [typoSlide] };
+
+    const wrongRes = resolveSlideElement(state, 'slide-typo-test', 'el-head', {
+      kind: 'fix_typo',
+      text: 'Revamp',
+    });
+    expect(wrongRes.accepted).toBe(false);
+    expect(wrongRes.completed).toBe(false);
+    expect(wrongRes.reason).toContain('spelling');
+
+    const okRes = resolveSlideElement(state, 'slide-typo-test', 'el-head', {
+      kind: 'fix_typo',
+      text: '  rEvEnUe  ',
+    });
+    expect(okRes.accepted).toBe(true);
+    expect(okRes.completed).toBe(true);
+    const updated = okRes.state.tasks.find((t): t is SlideTask => t.id === 'slide-typo-test')!;
+    expect(updated.status).toBe('completed');
+    expect(updated.elements[0]?.bodyText).toBe('Q4 Revenue Forecast & Guidance');
+    expect(updated.elements[0]?.resolved).toBe(true);
+    expect(okRes.state.stats.slidesPolished).toBe(1);
+  });
+});
+
+describe('daily shift modifiers', () => {
+  it('seeds modifier-specific openers, boosts pitch_crunch slides and 1.15x score, and raises security_audit phishing rate', () => {
+    const pitchInit = createInitialSimulation('analyst', makeSeededRng(70), 'pitch_crunch');
+    expect(pitchInit.modifier).toBe('pitch_crunch');
+    expect(pitchInit.tasks.map((t) => t.app)).toEqual(['mail', 'slides']);
+
+    const calInit = createInitialSimulation('analyst', makeSeededRng(71), 'calendar_blitz');
+    expect(calInit.tasks.map((t) => t.app)).toEqual(['mail', 'calendar']);
+
+    const stdInit = createInitialSimulation('analyst', makeSeededRng(72), 'standard');
+    expect(stdInit.tasks.map((t) => t.app)).toEqual(['mail', 'sheets']);
+
+    const slideToScore: SlideTask = {
+      id: 'mod-slide-1',
+      app: 'slides',
+      deckName: 'Pitch.pptx',
+      slideNumber: 1,
+      slideTitle: 'Score Test',
+      presenter: 'David Park',
+      issueKind: 'fix_typo',
+      instruction: 'Fix typo.',
+      elements: [
+        {
+          id: 'h1',
+          kind: 'headline',
+          label: 'Headline',
+          bodyText: 'Q4 Buget Review',
+          x: 36,
+          y: 24,
+          width: 568,
+          height: 56,
+          interactive: true,
+          issueKind: 'fix_typo',
+          typoWord: 'Buget',
+          correctWord: 'Budget',
+          resolved: false,
+        },
+      ],
+      createdAtMin: 0,
+      dueAtMin: 120,
+      status: 'pending',
+    };
+
+    const stdScoreRes = resolveSlideElement(
+      { ...stdInit, tasks: [slideToScore] },
+      'mod-slide-1',
+      'h1',
+      { kind: 'fix_typo', text: 'Budget' }
+    );
+    const pitchScoreRes = resolveSlideElement(
+      { ...pitchInit, tasks: [slideToScore] },
+      'mod-slide-1',
+      'h1',
+      { kind: 'fix_typo', text: 'Budget' }
+    );
+    expect(stdScoreRes.state.stats.score).toBe(240);
+    expect(pitchScoreRes.state.stats.score).toBe(
+      Math.round(240 * SHIFT_MODIFIER_CONFIG.pitch_crunch.scoreMultiplier)
+    );
+
+    const sampleSpawns = (modifier: 'standard' | 'pitch_crunch' | 'security_audit', count: number) => {
+      const rng = makeSeededRng(99);
+      let state = createInitialSimulation('analyst', rng, modifier);
+      let slides = 0;
+      let mails = 0;
+      let phishing = 0;
+      for (let i = 0; i < count; i += 1) {
+        const clean: SimulationState = {
+          ...state,
+          tasks: [],
+          scheduledSurprises: [],
+          spawnCooldownSec: 0.05,
+          nextHazardCheckSec: 9999,
+        };
+        const step = tickSimulation(clean, 0.2, rng);
+        state = step.state;
+        const spawned = state.tasks[0];
+        if (spawned?.app === 'slides') {
+          slides += 1;
+        }
+        if (spawned?.app === 'mail') {
+          mails += 1;
+          if (spawned.mailKind === 'phishing') {
+            phishing += 1;
+          }
+        }
+      }
+      return { slides, mails, phishing };
+    };
+
+    const stdCounts = sampleSpawns('standard', 240);
+    const pitchCounts = sampleSpawns('pitch_crunch', 240);
+    const secCounts = sampleSpawns('security_audit', 240);
+
+    expect(pitchCounts.slides).toBeGreaterThan(stdCounts.slides * 1.5);
+    expect(secCounts.phishing / Math.max(1, secCounts.mails)).toBeGreaterThan(
+      stdCounts.phishing / Math.max(1, stdCounts.mails) + 0.1
+    );
+  });
+});
+
 describe('day 1 intern onboarding flow', () => {
-  it('progresses mail_intro -> sheets_intro -> calendar_intro (Tetris) -> chat_intro -> done', () => {
+  it('progresses mail_intro -> sheets_intro -> calendar_intro -> chat_intro -> slides_intro -> done', () => {
     const rng = makeSeededRng(53);
     let state = createInitialSimulation('intern', rng);
     expect(state.onboardingStep).toBe('mail_intro');
@@ -1210,8 +1575,23 @@ describe('day 1 intern onboarding flow', () => {
     const afterChat = resolveChatCrossApp(state, chatTask.id, '$482,500');
     expect(afterChat.accepted).toBe(true);
     state = afterChat.state;
+    expect(state.onboardingStep).toBe('slides_intro');
+    expect(getUnreadCounts(state).slides).toBe(1);
+
+    const slideTask = state.tasks.find((t): t is SlideTask => t.app === 'slides')!;
+    expect(slideTask.deckName).toBe('Day1_Ops_Overview.pptx');
+    const offsetCard = slideTask.elements.find((el) => el.interactive)!;
+    const afterSlide = resolveSlideElement(state, slideTask.id, offsetCard.id, {
+      kind: 'align',
+      x: offsetCard.targetX! + 8,
+      y: offsetCard.targetY! - 6,
+    });
+    expect(afterSlide.accepted).toBe(true);
+    expect(afterSlide.completed).toBe(true);
+    state = afterSlide.state;
     expect(state.onboardingStep).toBe('done');
-    expect(state.stats.tasksCompleted).toBe(4);
+    expect(state.stats.tasksCompleted).toBe(5);
     expect(state.stats.crossAppResolved).toBe(1);
+    expect(state.stats.slidesPolished).toBe(1);
   });
 });

@@ -1,12 +1,15 @@
 import { create } from 'zustand';
 import {
   DIFFICULTY_ORDER,
+  SHIFT_MODIFIER_ORDER,
   type CalendarRotation,
   type DifficultyId,
   type LeaderboardEntry,
   type ShiftGrade,
+  type ShiftModifierId,
   type SimulationEvent,
   type SimulationState,
+  type SlideFixPayload,
   type ToolId,
 } from '../domain/types';
 import {
@@ -24,6 +27,7 @@ import {
   reportMailPhishing,
   resolveChatCrossApp,
   resolveChatTriage,
+  resolveSlideElement,
   resolveSurprisePrompt,
   rotateCalendarTask,
   tickSimulation,
@@ -36,6 +40,7 @@ import {
   type MailCompletionMetrics,
   type MailPhishingResult,
   type SheetFixResult,
+  type SlideFixResult,
   type SurpriseResolveResult,
   type ToolActivationResult,
 } from '../engine/simulation';
@@ -52,7 +57,8 @@ export interface GameStoreState {
   leaderboard: LeaderboardEntry[];
   eventListener: SimulationEventListener | null;
   setEventListener: (listener: SimulationEventListener | null) => void;
-  startShift: (difficulty: DifficultyId) => void;
+  setShiftModifier: (modifier: ShiftModifierId) => void;
+  startShift: (difficulty: DifficultyId, modifier?: ShiftModifierId) => void;
   returnToLockScreen: () => void;
   stepTick: (dtSec: number) => SimulationEvent[];
   submitMailReply: (taskId: string, metrics: MailCompletionMetrics) => SimulationEvent[];
@@ -78,6 +84,11 @@ export interface GameStoreState {
   toggleHoldCalendarInvite: (taskId: string) => CalendarHoldResult;
   submitChatTriage: (taskId: string, replyId: string) => ChatTriageResult;
   submitChatCrossApp: (taskId: string, submittedValue: string) => ChatCrossAppResult;
+  submitSlideFix: (
+    taskId: string,
+    elementId: string,
+    payload: SlideFixPayload
+  ) => SlideFixResult;
   triggerTool: (toolId: ToolId) => ToolActivationResult;
   dismissHazard: () => HazardPostponeResult;
   submitSurpriseChoice: (choiceId: string) => SurpriseResolveResult;
@@ -104,10 +115,15 @@ function isValidLeaderboardEntry(value: unknown): value is LeaderboardEntry {
     return false;
   }
   const entry = value as Record<string, unknown>;
+  const modifierValid =
+    entry.modifier === undefined ||
+    (typeof entry.modifier === 'string' &&
+      (SHIFT_MODIFIER_ORDER as readonly string[]).includes(entry.modifier));
   return (
     typeof entry.id === 'string' &&
     typeof entry.difficulty === 'string' &&
     (DIFFICULTY_ORDER as readonly string[]).includes(entry.difficulty) &&
+    modifierValid &&
     typeof entry.dateIso === 'string' &&
     typeof entry.score === 'number' &&
     Number.isFinite(entry.score) &&
@@ -156,6 +172,7 @@ function buildLeaderboardEntry(sim: SimulationState): LeaderboardEntry {
   return {
     id: `run-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
     difficulty: sim.difficulty,
+    modifier: sim.modifier,
     dateIso: new Date().toISOString(),
     score: sim.stats.score,
     grade: computeShiftGrade(sim),
@@ -315,15 +332,24 @@ export const useGameStore = create<GameStoreState>((set, get) => {
 
     setEventListener: (listener) => set({ eventListener: listener }),
 
-    startShift: (difficulty) => {
-      const initialSim = createInitialSimulation(difficulty);
+    setShiftModifier: (modifier) => {
+      const current = get().sim;
+      if (current.phase !== 'lockscreen') {
+        return;
+      }
+      set({ sim: { ...current, modifier } });
+    },
+
+    startShift: (difficulty, modifier) => {
+      const nextModifier = modifier ?? get().sim.modifier ?? 'standard';
+      const initialSim = createInitialSimulation(difficulty, Math.random, nextModifier);
       useDesktopStore.getState().resetDesktopForShift(difficulty);
       set({ sim: initialSim });
     },
 
     returnToLockScreen: () => {
-      const currentDifficulty = get().sim.difficulty;
-      set({ sim: createLockScreenSimulation(currentDifficulty) });
+      const current = get().sim;
+      set({ sim: createLockScreenSimulation(current.difficulty, current.modifier) });
     },
 
     stepTick: (dtSec) => {
@@ -393,6 +419,13 @@ export const useGameStore = create<GameStoreState>((set, get) => {
 
     submitChatCrossApp: (taskId, submittedValue) => {
       const result = resolveChatCrossApp(get().sim, taskId, submittedValue);
+      set({ sim: result.state });
+      dispatchSideEffects(result.events, result.state, get().eventListener, appendLeaderboard);
+      return result;
+    },
+
+    submitSlideFix: (taskId, elementId, payload) => {
+      const result = resolveSlideElement(get().sim, taskId, elementId, payload);
       set({ sim: result.state });
       dispatchSideEffects(result.events, result.state, get().eventListener, appendLeaderboard);
       return result;

@@ -75,15 +75,22 @@ export const DIFFICULTY_CONFIG: Record<DifficultyId, DifficultyConfig> = {
   },
 };
 
-export type AppId = 'mail' | 'sheets' | 'calendar' | 'chat' | 'notepad' | 'workhub';
+export type AppId =
+  | 'mail'
+  | 'sheets'
+  | 'calendar'
+  | 'chat'
+  | 'slides'
+  | 'notepad'
+  | 'workhub';
 
-export type TaskAppId = 'mail' | 'sheets' | 'calendar' | 'chat';
+export type TaskAppId = 'mail' | 'sheets' | 'calendar' | 'chat' | 'slides';
 
 export interface AppMeta {
   id: AppId;
   title: string;
   shortLabel: string;
-  shortcutKey: '1' | '2' | '3' | '4' | '5' | '6';
+  shortcutKey: '1' | '2' | '3' | '4' | '5' | '6' | '7';
   accentColor: string;
   defaultSize: { width: number; height: number };
   defaultPos: { x: number; y: number };
@@ -94,6 +101,7 @@ export const APP_ORDER: readonly AppId[] = [
   'sheets',
   'calendar',
   'chat',
+  'slides',
   'notepad',
   'workhub',
 ];
@@ -135,11 +143,20 @@ export const APP_REGISTRY: Record<AppId, AppMeta> = {
     defaultSize: { width: 760, height: 520 },
     defaultPos: { x: 224, y: 76 },
   },
+  slides: {
+    id: 'slides',
+    title: 'Slides 365',
+    shortLabel: 'Slides',
+    shortcutKey: '5',
+    accentColor: '#B7472A',
+    defaultSize: { width: 880, height: 560 },
+    defaultPos: { x: 148, y: 44 },
+  },
   notepad: {
     id: 'notepad',
     title: 'Notepad',
     shortLabel: 'Notepad',
-    shortcutKey: '5',
+    shortcutKey: '6',
     accentColor: '#4B5563',
     defaultSize: { width: 470, height: 440 },
     defaultPos: { x: 770, y: 48 },
@@ -148,10 +165,101 @@ export const APP_REGISTRY: Record<AppId, AppMeta> = {
     id: 'workhub',
     title: 'WorkHub KPI',
     shortLabel: 'WorkHub',
-    shortcutKey: '6',
+    shortcutKey: '7',
     accentColor: '#C43E1C',
     defaultSize: { width: 740, height: 560 },
     defaultPos: { x: 230, y: 48 },
+  },
+};
+
+export type ShiftModifierId =
+  | 'standard'
+  | 'pitch_crunch'
+  | 'security_audit'
+  | 'calendar_blitz';
+
+export const SHIFT_MODIFIER_ORDER: readonly ShiftModifierId[] = [
+  'standard',
+  'pitch_crunch',
+  'security_audit',
+  'calendar_blitz',
+];
+
+export interface ShiftModifierConfig {
+  id: ShiftModifierId;
+  label: string;
+  shortLabel: string;
+  subtitle: string;
+  badgeColor: string;
+  scoreMultiplier: number;
+  spawnWeights: Record<TaskAppId, number>;
+  phishingChanceBonus: number;
+}
+
+export const SHIFT_MODIFIER_CONFIG: Record<ShiftModifierId, ShiftModifierConfig> = {
+  standard: {
+    id: 'standard',
+    label: 'Standard Shift',
+    shortLabel: 'Standard',
+    subtitle: 'Balanced 9-to-5 workload across Mail, Sheets, Calendar, Chat, and Slides.',
+    badgeColor: '#0078D4',
+    scoreMultiplier: 1.0,
+    spawnWeights: {
+      mail: 0.25,
+      sheets: 0.2,
+      calendar: 0.2,
+      chat: 0.17,
+      slides: 0.18,
+    },
+    phishingChanceBonus: 0,
+  },
+  pitch_crunch: {
+    id: 'pitch_crunch',
+    label: 'Pitch Deck Crunch',
+    shortLabel: 'Pitch Crunch',
+    subtitle: 'Heavy executive slide deck surge with a 1.15x shift score multiplier.',
+    badgeColor: '#B7472A',
+    scoreMultiplier: 1.15,
+    spawnWeights: {
+      slides: 0.42,
+      mail: 0.18,
+      sheets: 0.16,
+      calendar: 0.12,
+      chat: 0.12,
+    },
+    phishingChanceBonus: 0,
+  },
+  security_audit: {
+    id: 'security_audit',
+    label: 'InfoSec Phishing Drill',
+    shortLabel: 'Security Audit',
+    subtitle: 'Elevated InfoSec phishing traps in Mail 365 with a 1.20x score multiplier.',
+    badgeColor: '#A4262C',
+    scoreMultiplier: 1.2,
+    spawnWeights: {
+      mail: 0.4,
+      sheets: 0.16,
+      calendar: 0.14,
+      chat: 0.16,
+      slides: 0.14,
+    },
+    phishingChanceBonus: 0.22,
+  },
+  calendar_blitz: {
+    id: 'calendar_blitz',
+    label: 'Calendar Blitz',
+    shortLabel: 'Calendar Blitz',
+    subtitle: 'Heavy 5x8 Work-Week Tetris scheduling surge with a 1.15x score multiplier.',
+    badgeColor: '#038387',
+    scoreMultiplier: 1.15,
+    spawnWeights: {
+      calendar: 0.42,
+      mail: 0.18,
+      sheets: 0.14,
+      chat: 0.14,
+      slides: 0.12,
+    },
+    phishingChanceBonus: 0,
   },
 };
 
@@ -506,7 +614,65 @@ export interface ChatTask {
   followUpMessage?: string;
 }
 
-export type OfficeTask = MailTask | SheetTask | CalendarTask | ChatTask;
+export const SLIDE_CANVAS_WIDTH = 640;
+export const SLIDE_CANVAS_HEIGHT = 360;
+export const SLIDE_SNAP_TOLERANCE_PX = 20;
+
+export type SlideIssueKind = 'align_element' | 'insert_chart' | 'fix_typo';
+
+export type SlideChartVisual = 'bar_growth' | 'line_margin' | 'pie_mix' | 'bar_cost';
+
+export interface SlideChartOption {
+  id: string;
+  label: string;
+  subtitle: string;
+  visual: SlideChartVisual;
+  correct: boolean;
+}
+
+export interface SlideElement {
+  id: string;
+  kind: 'headline' | 'kpi_card' | 'chart' | 'placeholder';
+  label: string;
+  bodyText: string;
+  accentColor?: string;
+  chartVisual?: SlideChartVisual;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  interactive: boolean;
+  issueKind?: SlideIssueKind;
+  targetX?: number;
+  targetY?: number;
+  typoWord?: string;
+  correctWord?: string;
+  typoSuggestions?: readonly string[];
+  chartOptions?: readonly SlideChartOption[];
+  resolved: boolean;
+}
+
+export interface SlideTask {
+  id: string;
+  app: 'slides';
+  deckName: string;
+  slideNumber: number;
+  slideTitle: string;
+  presenter: string;
+  issueKind: SlideIssueKind;
+  instruction: string;
+  elements: SlideElement[];
+  createdAtMin: number;
+  dueAtMin: number;
+  status: TaskStatus;
+}
+
+export type SlideFixPayload =
+  | { kind: 'align'; x: number; y: number }
+  | { kind: 'insert_chart'; optionId: string }
+  | { kind: 'fix_typo'; text: string };
+
+export type OfficeTask = MailTask | SheetTask | CalendarTask | ChatTask | SlideTask;
 
 export type ToolId = 'dnd' | 'quick_template';
 
@@ -569,6 +735,7 @@ export type OnboardingStepId =
   | 'sheets_intro'
   | 'calendar_intro'
   | 'chat_intro'
+  | 'slides_intro'
   | 'done';
 
 export interface ShiftStats {
@@ -584,6 +751,7 @@ export interface ShiftStats {
   calendarLinesCleared: number;
   chatsResolved: number;
   crossAppResolved: number;
+  slidesPolished: number;
   phishingCaught: number;
   surprisesCompleted: number;
   currentStreak: number;
@@ -606,6 +774,7 @@ export type ShiftGrade = 'S' | 'A' | 'B' | 'C' | 'D';
 export interface LeaderboardEntry {
   id: string;
   difficulty: DifficultyId;
+  modifier?: ShiftModifierId;
   dateIso: string;
   score: number;
   grade: ShiftGrade;
@@ -715,6 +884,7 @@ export type SimulationEvent =
 export interface SimulationState {
   phase: ShiftPhase;
   difficulty: DifficultyId;
+  modifier: ShiftModifierId;
   shiftMinutes: number;
   elapsedRealSec: number;
   kpiScore: number;
