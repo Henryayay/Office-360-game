@@ -93,7 +93,7 @@ export function ShiftEndOverlay() {
               </div>
               <div className="flex items-center gap-2">
                 <Users className="h-3.5 w-3.5 text-slate-500" />
-                <span>Attendees: Alex Morgan (You), Alex Rivera (HRBP), IT Security</span>
+                <span>Attendees: James McCloud (You), Alex Rivera (HRBP), IT Security</span>
               </div>
             </div>
 

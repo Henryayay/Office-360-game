@@ -97,9 +97,9 @@ export function LockScreen() {
               <User className="h-5 w-5" />
             </div>
             <div>
-              <div className="text-sm font-semibold text-slate-900">Alex Morgan</div>
+              <div className="text-sm font-semibold text-slate-900">James McCloud</div>
               <div className="text-xs text-slate-500">
-                alex.morgan@northwind-corp.com • Corporate Sign-In
+                james.mccloud@northwind-corp.com • Corporate Sign-In
               </div>
             </div>
           </div>

@@ -612,7 +612,7 @@ describe('calendar tetris 5x8 weekly spatial puzzle', () => {
     board[0]![0] = {
       id: 'fixed-0',
       title: 'Standup',
-      organizer: 'Sarah',
+      organizer: 'Henryayay',
       color: 'slate',
       fixed: true,
       groupId: 'fixed-0',

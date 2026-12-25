@@ -80,7 +80,7 @@ export const INITIAL_FIXED_CALENDAR_CELLS: readonly FixedCalendarCellSeed[] = [
   {
     id: 'fixed-standup',
     title: 'Ops Standup',
-    organizer: 'Sarah Lin',
+    organizer: 'Henryayay',
     color: 'slate',
     col: 0,
     row: 0,
@@ -124,16 +124,16 @@ export const ONBOARDING_NOTEPAD_TEXT = `DAY 1 ONBOARDING CHECKLIST — WORKHUB 3
 Welcome aboard. Complete these 4 tasks in order (no timers expire during onboarding):
 
 1. Mail 365 [Ctrl+1]
-   Reply to Sarah Lin's welcome note. Later in your shift, watch sender domains and hit "Report Phishing" on IT phishing traps!
+   Reply to Henryayay's welcome note. Later in your shift, watch sender domains and hit "Report Phishing" on IT phishing traps!
 
 2. Sheets 365 [Ctrl+2]
    Open Q3_APAC_Summary.xlsx and fix the highlighted Total cell. Later sheets also include Formula Picks and Expense Anomaly Flags.
 
 3. Calendar [Ctrl+3]
-   Place Sarah's meeting block on the 5-day Mon-Fri grid. Press R to rotate series, H for Tentative Hold, and fill full Day or Hour lines to clear for huge bonus points!
+   Place Henryayay's meeting block on the 5-day Mon-Fri grid. Press R to rotate series, H for Tentative Hold, and fill full Day or Hour lines to clear for huge bonus points!
 
 4. WorkChat [Ctrl+4]
-   Answer Sarah's message using the verified total from Sheets 365.
+   Answer Henryayay's message using the verified total from Sheets 365.
 
 Shortcuts: Ctrl+1..6 focus apps | Alt+Q or Alt+Tab cycles windows`;
 
@@ -1515,14 +1515,14 @@ export function createOnboardingMailTask(id: string, createdAtMin: number): Mail
     id,
     app: 'mail',
     mailKind: 'standard',
-    from: 'Sarah Lin',
+    from: 'Henryayay',
     fromRole: 'Operations Lead',
     senderDomain: 'northstar.com',
     subject: 'Welcome to Day 1 — Quick Mail 365 Check',
     incomingBody:
-      'Welcome to the team! Let us make sure your Mail 365 desktop is working cleanly before standup wraps. Reply with the quick confirmation below.',
+      'Welcome to the team, James! Let us make sure your Mail 365 desktop is working cleanly before standup wraps. Reply with the quick confirmation below.',
     replyTemplate:
-      'Hi Sarah, excited to join! My WorkHub desktop is live and ready for Day 1.',
+      'Hi Henryayay, excited to join! My WorkHub desktop is live and ready for Day 1.',
     importance: 'normal',
     createdAtMin,
     dueAtMin: createdAtMin + 120,
@@ -1574,7 +1574,7 @@ export function createOnboardingCalendarTask(id: string, createdAtMin: number): 
   return {
     id,
     app: 'calendar',
-    organizer: 'Sarah Lin',
+    organizer: 'Henryayay',
     title: 'Day 1 Onboarding Series',
     shapeId: 'L',
     color: 'teal',
@@ -1590,11 +1590,11 @@ export function createOnboardingChatTask(id: string, createdAtMin: number): Chat
   return {
     id,
     app: 'chat',
-    sender: 'Sarah Lin',
+    sender: 'Henryayay',
     senderRole: 'Operations Lead',
     kind: 'onboarding',
     message:
-      'Nice work on the sheet audit and weekly calendar! One last check: what is the verified Q3 APAC Revenue Total from Q3_APAC_Summary.xlsx?',
+      'Nice work on the sheet audit and weekly calendar, James! One last check: what is the verified Q3 APAC Revenue Total from Q3_APAC_Summary.xlsx?',
     expectedValue: '$482,500',
     sourceSheetName: 'Q3_APAC_Summary.xlsx',
     sourceMetricLabel: 'Q3 APAC Revenue Total',

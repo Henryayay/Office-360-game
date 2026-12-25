@@ -180,7 +180,7 @@ export function Taskbar() {
             <div className="border-b border-slate-200/90 px-4 py-3">
               <div className="flex items-center justify-between">
                 <div>
-                  <div className="text-sm font-semibold text-slate-900">Alex Morgan</div>
+                  <div className="text-sm font-semibold text-slate-900">James McCloud</div>
                   <div className="text-xs text-slate-500">
                     {diffConfig.displayTitle} • {period.label}
                   </div>
