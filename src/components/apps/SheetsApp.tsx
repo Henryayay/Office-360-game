@@ -7,9 +7,10 @@ import {
   Clock,
   Copy,
   FileSpreadsheet,
+  Flag,
   Table,
 } from 'lucide-react';
-import type { SheetDefect, SheetTask } from '../../domain/types';
+import type { SheetAuditKind, SheetDefect, SheetTask } from '../../domain/types';
 import { formatShiftTime } from '../../engine/simulation';
 import { useGameStore } from '../../store/gameStore';
 
@@ -42,9 +43,28 @@ function countRemainingDefects(sheet: SheetTask): number {
   return remaining;
 }
 
+const AUDIT_KIND_BADGE: Record<
+  SheetAuditKind,
+  { label: string; className: string }
+> = {
+  value_fix: {
+    label: 'Value Fix',
+    className: 'bg-[#FFF4CE] text-[#7A4F01] border-[#F2D398]',
+  },
+  formula_pick: {
+    label: 'Formula Pick',
+    className: 'bg-[#E6F4EA] text-[#0B5A2E] border-[#B7DFC2]',
+  },
+  flag_anomaly: {
+    label: 'Anomaly Flag',
+    className: 'bg-[#FDE7E9] text-[#A4262C] border-[#F1C1C9]',
+  },
+};
+
 export function SheetsApp() {
   const sim = useGameStore((s) => s.sim);
   const submitSheetCell = useGameStore((s) => s.submitSheetCell);
+  const submitSheetAnomalyFlag = useGameStore((s) => s.submitSheetAnomalyFlag);
 
   const [selectedSheetId, setSelectedSheetId] = useState<string | null>(null);
   const [selectedCell, setSelectedCell] = useState<CellCoord | null>(null);
@@ -128,10 +148,47 @@ export function SheetsApp() {
     setDraftValue(stringVal);
 
     const defect = findDefectAt(activeSheet, rowIndex, colKey);
-    if (openEditorIfDefect && activeSheet.status === 'pending' && defect && !defect.fixed) {
+    if (
+      openEditorIfDefect &&
+      activeSheet.status === 'pending' &&
+      defect &&
+      !defect.fixed &&
+      defect.auditKind !== 'flag_anomaly'
+    ) {
       setEditingCell(coord);
     } else {
       setEditingCell(null);
+    }
+  };
+
+  const advanceAfterResolution = (
+    updatedTasks: SheetTask['id'],
+    resultStateTasks: typeof sim.tasks,
+    coord: CellCoord
+  ) => {
+    setCellError(null);
+    const updatedSheet = resultStateTasks.find(
+      (t): t is SheetTask => t.app === 'sheets' && t.id === updatedTasks
+    );
+    const nextDefect = updatedSheet?.defects.find((d) => !d.fixed);
+    if (nextDefect && updatedSheet) {
+      const nextCoord = { rowIndex: nextDefect.rowIndex, colKey: nextDefect.colKey };
+      const nextVal = updatedSheet.rows[nextDefect.rowIndex]?.[nextDefect.colKey];
+      setSelectedCell(nextCoord);
+      setDraftValue(nextVal !== undefined ? String(nextVal) : '');
+      setEditingCell(nextDefect.auditKind === 'flag_anomaly' ? null : nextCoord);
+      return;
+    }
+
+    setEditingCell(null);
+    const nextPending = resultStateTasks
+      .filter((t): t is SheetTask => t.app === 'sheets' && t.status === 'pending')
+      .sort((a, b) => a.dueAtMin - b.dueAtMin)[0];
+    if (nextPending) {
+      setSelectedSheetId(nextPending.id);
+    } else if (updatedSheet) {
+      const updatedVal = updatedSheet.rows[coord.rowIndex]?.[coord.colKey];
+      setDraftValue(updatedVal !== undefined ? String(updatedVal) : '');
     }
   };
 
@@ -149,30 +206,19 @@ export function SheetsApp() {
       return;
     }
 
-    setCellError(null);
-    const updatedSheet = result.state.tasks.find(
-      (t): t is SheetTask => t.app === 'sheets' && t.id === activeSheet.id
-    );
-    const nextDefect = updatedSheet?.defects.find((d) => !d.fixed);
-    if (nextDefect && updatedSheet) {
-      const nextCoord = { rowIndex: nextDefect.rowIndex, colKey: nextDefect.colKey };
-      const nextVal = updatedSheet.rows[nextDefect.rowIndex]?.[nextDefect.colKey];
-      setSelectedCell(nextCoord);
-      setDraftValue(nextVal !== undefined ? String(nextVal) : '');
-      setEditingCell(nextCoord);
+    advanceAfterResolution(activeSheet.id, result.state.tasks, coord);
+  };
+
+  const handleFlagAnomaly = (coord: CellCoord) => {
+    if (!activeSheet || activeSheet.status !== 'pending') {
       return;
     }
-
-    setEditingCell(null);
-    const nextPending = result.state.tasks
-      .filter((t): t is SheetTask => t.app === 'sheets' && t.status === 'pending')
-      .sort((a, b) => a.dueAtMin - b.dueAtMin)[0];
-    if (nextPending) {
-      setSelectedSheetId(nextPending.id);
-    } else if (updatedSheet) {
-      const updatedVal = updatedSheet.rows[coord.rowIndex]?.[coord.colKey];
-      setDraftValue(updatedVal !== undefined ? String(updatedVal) : '');
+    const result = submitSheetAnomalyFlag(activeSheet.id, coord.rowIndex, coord.colKey);
+    if (!result.accepted) {
+      setCellError('Cell is not an active anomaly.');
+      return;
     }
+    advanceAfterResolution(activeSheet.id, result.state.tasks, coord);
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, coord: CellCoord) => {
@@ -283,7 +329,10 @@ export function SheetsApp() {
         <div className="mx-2 flex items-center text-[12px] font-serif italic font-semibold text-[#605E5C]">
           fx
         </div>
-        {activeSheet && selectedCell && isSelectedDefectOpen ? (
+        {activeSheet &&
+        selectedCell &&
+        isSelectedDefectOpen &&
+        activeDefect?.auditKind !== 'flag_anomaly' ? (
           <input
             type="text"
             value={draftValue}
@@ -292,7 +341,11 @@ export function SheetsApp() {
               setCellError(null);
             }}
             onKeyDown={(e) => handleInputKeyDown(e, selectedCell)}
-            placeholder="Enter corrected value and press Enter"
+            placeholder={
+              activeDefect?.auditKind === 'formula_pick'
+                ? 'Pick a formula below or type and press Enter'
+                : 'Enter corrected value and press Enter'
+            }
             className="h-6 flex-1 rounded-xs border border-[#107C41]/50 bg-white px-2 font-mono text-[12px] text-[#201F1E] outline-none focus:border-[#107C41] tabular-nums"
           />
         ) : (
@@ -304,24 +357,85 @@ export function SheetsApp() {
         )}
       </div>
 
-      {isSelectedDefectOpen && activeDefect && (
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#F2D398] bg-[#FFF8E6] px-3 py-1.5 text-[12px]">
-          <div className="flex min-w-0 items-center gap-2">
-            <Calculator className="h-3.5 w-3.5 shrink-0 text-[#8A5A00]" />
-            <span className="font-semibold text-[#7A4F01]">{activeDefect.issueLabel}:</span>
-            <span className="truncate font-mono text-[11.5px] text-[#323130]">
-              {activeDefect.formulaHint}
-            </span>
+      {isSelectedDefectOpen && activeDefect && selectedCell && (
+        <div
+          className={`flex shrink-0 flex-col gap-1.5 border-b px-3 py-2 text-[12px] ${
+            activeDefect.auditKind === 'flag_anomaly'
+              ? 'border-[#F1C1C9] bg-[#FDF2F3]'
+              : 'border-[#F2D398] bg-[#FFF8E6]'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                  AUDIT_KIND_BADGE[activeDefect.auditKind].className
+                }`}
+              >
+                {AUDIT_KIND_BADGE[activeDefect.auditKind].label}
+              </span>
+              {activeDefect.auditKind === 'flag_anomaly' ? (
+                <Flag className="h-3.5 w-3.5 shrink-0 text-[#A4262C]" />
+              ) : (
+                <Calculator className="h-3.5 w-3.5 shrink-0 text-[#8A5A00]" />
+              )}
+              <span
+                className={`font-semibold ${
+                  activeDefect.auditKind === 'flag_anomaly'
+                    ? 'text-[#A4262C]'
+                    : 'text-[#7A4F01]'
+                }`}
+              >
+                {activeDefect.issueLabel}:
+              </span>
+              <span className="truncate font-mono text-[11.5px] text-[#323130]">
+                {activeDefect.formulaHint}
+              </span>
+            </div>
+
+            {cellError ? (
+              <span className="shrink-0 rounded bg-[#FDE7E9] px-2 py-0.5 text-[11px] font-semibold text-[#A4262C]">
+                {cellError}
+              </span>
+            ) : activeDefect.auditKind === 'flag_anomaly' ? (
+              <button
+                type="button"
+                onClick={() => handleFlagAnomaly(selectedCell)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded bg-[#A4262C] px-2.5 py-1 text-[11.5px] font-semibold text-white shadow-2xs transition-colors hover:bg-[#8A1F24]"
+              >
+                <Flag className="h-3.5 w-3.5" />
+                <span>Flag &amp; Remove Anomaly</span>
+              </button>
+            ) : activeDefect.auditKind === 'formula_pick' ? (
+              <span className="shrink-0 text-[11px] text-[#605E5C]">
+                Select formula pill or type in fx bar
+              </span>
+            ) : (
+              <span className="shrink-0 text-[11px] text-[#605E5C]">
+                Click cell or edit above · Enter to apply
+              </span>
+            )}
           </div>
-          {cellError ? (
-            <span className="shrink-0 rounded bg-[#FDE7E9] px-2 py-0.5 text-[11px] font-semibold text-[#A4262C]">
-              {cellError}
-            </span>
-          ) : (
-            <span className="shrink-0 text-[11px] text-[#605E5C]">
-              Click cell or edit above · Enter to apply
-            </span>
-          )}
+
+          {activeDefect.auditKind === 'formula_pick' &&
+            activeDefect.formulaChoices &&
+            activeDefect.formulaChoices.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <span className="text-[11px] font-medium text-[#605E5C]">
+                  Formula AutoComplete:
+                </span>
+                {activeDefect.formulaChoices.map((choice) => (
+                  <button
+                    key={choice}
+                    type="button"
+                    onClick={() => handleSubmitDefectValue(selectedCell, choice)}
+                    className="rounded border border-[#107C41]/45 bg-white px-2.5 py-0.5 font-mono text-[11.5px] font-semibold text-[#107C41] shadow-2xs transition-colors hover:border-[#107C41] hover:bg-[#107C41] hover:text-white"
+                  >
+                    {choice}
+                  </button>
+                ))}
+              </div>
+            )}
         </div>
       )}
 
@@ -479,6 +593,8 @@ export function SheetsApp() {
                           const defect = findDefectAt(activeSheet, rowIndex, col.key);
                           const isUnfixedDefect =
                             activeSheet.status === 'pending' && Boolean(defect && !defect.fixed);
+                          const isAnomalyDefect =
+                            isUnfixedDefect && defect?.auditKind === 'flag_anomaly';
                           const isFixedDefect = Boolean(defect && defect.fixed);
                           const isSelected =
                             selectedCell?.rowIndex === rowIndex &&
@@ -491,18 +607,30 @@ export function SheetsApp() {
                           return (
                             <td
                               key={col.key}
-                              onClick={() => selectCell(rowIndex, col.key, true)}
+                              onClick={(e) => {
+                                if (
+                                  e.target instanceof HTMLElement &&
+                                  e.target.closest('button')
+                                ) {
+                                  return;
+                                }
+                                selectCell(rowIndex, col.key, true);
+                              }}
                               className={`relative border-r border-b border-[#E1DFDD] px-3 py-2 last:border-r-0 cursor-cell transition-colors ${
                                 isRightAligned ? 'text-right tabular-nums' : 'text-left'
                               } ${
-                                isUnfixedDefect
-                                  ? 'bg-[#FFF8E6] hover:bg-[#FFF1CC]'
-                                  : isFixedDefect
-                                    ? 'bg-[#DFF6DD]/50'
-                                    : ''
+                                isAnomalyDefect
+                                  ? 'bg-[#FDE7E9]/75 hover:bg-[#FBD5D9]/85'
+                                  : isUnfixedDefect
+                                    ? 'bg-[#FFF8E6] hover:bg-[#FFF1CC]'
+                                    : isFixedDefect
+                                      ? 'bg-[#DFF6DD]/50'
+                                      : ''
                               } ${
                                 isSelected
-                                  ? 'outline-2 -outline-offset-2 outline-[#107C41]'
+                                  ? isAnomalyDefect
+                                    ? 'outline-2 -outline-offset-2 outline-[#A4262C]'
+                                    : 'outline-2 -outline-offset-2 outline-[#107C41]'
                                   : ''
                               }`}
                             >
@@ -510,7 +638,11 @@ export function SheetsApp() {
                                 <span
                                   aria-hidden="true"
                                   title={defect?.issueLabel}
-                                  className="pointer-events-none absolute top-0 left-0 h-0 w-0 border-t-[8px] border-r-[8px] border-t-[#D83B01] border-r-transparent"
+                                  className={`pointer-events-none absolute top-0 left-0 h-0 w-0 border-t-[8px] border-r-[8px] border-r-transparent ${
+                                    isAnomalyDefect
+                                      ? 'border-t-[#A4262C]'
+                                      : 'border-t-[#D83B01]'
+                                  }`}
                                 />
                               )}
                               {isFixedDefect && (
@@ -537,6 +669,26 @@ export function SheetsApp() {
                                     isRightAligned ? 'text-right' : 'text-left'
                                   }`}
                                 />
+                              ) : isAnomalyDefect ? (
+                                <div
+                                  className={`flex items-center gap-2 ${
+                                    isRightAligned ? 'justify-end' : 'justify-between'
+                                  }`}
+                                >
+                                  <span className="font-semibold text-[#A4262C]">
+                                    {cellVal !== undefined ? String(cellVal) : ''}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleFlagAnomaly({ rowIndex, colKey: col.key })
+                                    }
+                                    className="inline-flex shrink-0 items-center gap-1 rounded bg-[#A4262C] px-1.5 py-0.5 text-[10.5px] font-semibold text-white transition-colors hover:bg-[#8A1F24]"
+                                  >
+                                    <Flag className="h-2.5 w-2.5" />
+                                    Flag
+                                  </button>
+                                </div>
                               ) : (
                                 <span
                                   className={

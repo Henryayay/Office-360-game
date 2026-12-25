@@ -7,6 +7,7 @@ import {
   Mail,
   Reply,
   Send,
+  ShieldAlert,
   Zap,
 } from 'lucide-react';
 import type { MailTask } from '../../domain/types';
@@ -20,6 +21,21 @@ interface LastSentSummary {
   subject: string;
   wpm: number;
   accuracyPct: number;
+}
+
+interface SecurityFeedbackBanner {
+  tone: 'success' | 'warning' | 'danger';
+  message: string;
+}
+
+function deriveSenderHandle(from: string): string {
+  const cleaned = from
+    .replace(/\([^)]*\)/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.+|\.+$/g, '');
+  return cleaned || 'mail';
 }
 
 function sortPendingMails(mails: readonly MailTask[]): MailTask[] {
@@ -71,6 +87,7 @@ function getInitials(name: string): string {
 export function MailApp() {
   const sim = useGameStore((s) => s.sim);
   const submitMailReply = useGameStore((s) => s.submitMailReply);
+  const submitMailPhishingReport = useGameStore((s) => s.submitMailPhishingReport);
   const triggerTool = useGameStore((s) => s.triggerTool);
   const focusedApp = useDesktopStore((s) => s.focusedApp);
 
@@ -83,6 +100,7 @@ export function MailApp() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [isComposerFocused, setIsComposerFocused] = useState(false);
   const [lastSent, setLastSent] = useState<LastSentSummary | null>(null);
+  const [securityBanner, setSecurityBanner] = useState<SecurityFeedbackBanner | null>(null);
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const submittedTaskIdRef = useRef<string | null>(null);
@@ -169,16 +187,26 @@ export function MailApp() {
     const wpm = computeLiveWpm(correctChars, effectiveStart, now);
     const accuracyPct = computeDraftAccuracy(finalKeystrokes, finalTypos);
 
-    setLastSent({
-      subject: task.subject,
-      wpm,
-      accuracyPct,
-    });
-    submitMailReply(task.id, {
+    const events = submitMailReply(task.id, {
       wpm,
       charsTyped: task.replyTemplate.length,
       typos: finalTypos,
     });
+    const failedPhishing = events.some((ev) => ev.kind === 'phishing_failed');
+    if (failedPhishing) {
+      setLastSent(null);
+      setSecurityBanner({
+        tone: 'danger',
+        message: 'IT Security Drill Failed — Reported to InfoSec (-6 KPI)',
+      });
+    } else {
+      setSecurityBanner(null);
+      setLastSent({
+        subject: task.subject,
+        wpm,
+        accuracyPct,
+      });
+    }
   };
 
   const handleComposerChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -240,10 +268,35 @@ export function MailApp() {
   const handleQuickTemplate = () => {
     const result = triggerTool('quick_template');
     if (result.activated) {
+      setSecurityBanner(null);
       setLastSent({
         subject: 'Quick Template Auto-Reply',
         wpm: 95,
         accuracyPct: 100,
+      });
+    } else if (result.reason) {
+      setSecurityBanner({
+        tone: 'warning',
+        message: result.reason,
+      });
+    }
+  };
+
+  const handleReportPhishing = () => {
+    if (!activeMail || activeMail.status !== 'pending') {
+      return;
+    }
+    const result = submitMailPhishingReport(activeMail.id);
+    if (result.accepted && result.wasPhishing) {
+      setLastSent(null);
+      setSecurityBanner({
+        tone: 'success',
+        message: 'Phishing reported to InfoSec (+280 pts, +8 KPI)',
+      });
+    } else if (!result.accepted && !result.wasPhishing) {
+      setSecurityBanner({
+        tone: 'warning',
+        message: 'False positive: verified colleague email (-3 KPI)',
       });
     }
   };
@@ -314,7 +367,17 @@ export function MailApp() {
           </span>
         </button>
 
-        {lastSent && (
+        <button
+          type="button"
+          onClick={handleReportPhishing}
+          disabled={!activeMail || activeMail.status !== 'pending'}
+          className="inline-flex items-center gap-1.5 rounded border border-[#E6B8BC] bg-white px-2.5 py-1 text-[12px] font-medium text-[#A4262C] shadow-2xs transition-colors hover:border-[#A4262C] hover:bg-[#FDE7E9] disabled:cursor-not-allowed disabled:border-[#E1DFDD] disabled:bg-[#F3F2F1] disabled:text-[#A19F9D]"
+        >
+          <ShieldAlert className="h-3.5 w-3.5" />
+          <span>Report Phishing</span>
+        </button>
+
+        {lastSent && !securityBanner && (
           <div className="ml-auto flex items-center gap-1.5 text-[11px] text-[#107C41] tabular-nums">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
             <span className="max-w-[240px] truncate">
@@ -323,6 +386,34 @@ export function MailApp() {
           </div>
         )}
       </div>
+
+      {securityBanner && (
+        <div
+          className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[12px] font-medium ${
+            securityBanner.tone === 'success'
+              ? 'border-[#9FD89F] bg-[#DFF6DD] text-[#0B5A2E]'
+              : securityBanner.tone === 'warning'
+                ? 'border-[#F2D398] bg-[#FFF8E6] text-[#7A4F01]'
+                : 'border-[#F1707B]/60 bg-[#FDE7E9] text-[#A4262C]'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5">
+            {securityBanner.tone === 'success' ? (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#107C41]" />
+            ) : (
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>{securityBanner.message}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setSecurityBanner(null)}
+            className="text-[11px] opacity-75 hover:opacity-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <aside className="flex w-36 shrink-0 flex-col border-r border-[#E1DFDD] bg-[#FAF9F8] p-1.5">
@@ -434,8 +525,15 @@ export function MailApp() {
                           : formatShiftTime(mail.createdAtMin)}
                       </span>
                     </div>
-                    <div className="truncate text-[12px] font-medium text-[#323130]">
-                      {mail.subject}
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[12px] font-medium text-[#323130]">
+                        {mail.subject}
+                      </span>
+                      {mail.mailKind === 'quick' && mail.status === 'pending' && (
+                        <span className="shrink-0 rounded bg-[#EFF6FC] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#0078D4]">
+                          Quick Reply
+                        </span>
+                      )}
                     </div>
                     <div className="line-clamp-1 text-[11px] text-[#605E5C]">
                       {mail.incomingBody}
@@ -465,11 +563,16 @@ export function MailApp() {
               <div className="rounded border border-[#E1DFDD] bg-white p-3.5 shadow-2xs">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {activeMail.importance === 'high' && (
                         <span className="inline-flex items-center gap-1 rounded bg-[#FDE7E9] px-1.5 py-0.5 text-[10px] font-semibold text-[#A4262C]">
                           <AlertCircle className="h-3 w-3" />
                           High Importance
+                        </span>
+                      )}
+                      {activeMail.mailKind === 'quick' && (
+                        <span className="inline-flex items-center gap-1 rounded bg-[#EFF6FC] px-1.5 py-0.5 text-[10px] font-semibold text-[#0078D4]">
+                          Quick Reply
                         </span>
                       )}
                       <h2 className="truncate text-[15px] font-semibold text-[#201F1E]">
@@ -482,14 +585,16 @@ export function MailApp() {
                         {getInitials(activeMail.from)}
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-[12px]">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px]">
                           <span className="font-semibold text-[#201F1E]">
                             {activeMail.from}
                           </span>
-                          <span className="text-[#605E5C]">· {activeMail.fromRole}</span>
+                          <span className="font-mono text-[11px] text-[#605E5C] select-text">
+                            &lt;{deriveSenderHandle(activeMail.from)}@{activeMail.senderDomain}&gt;
+                          </span>
                         </div>
                         <div className="text-[11px] text-[#605E5C]">
-                          To: Operations Desk · Received {formatShiftTime(activeMail.createdAtMin)}
+                          {activeMail.fromRole} · Received {formatShiftTime(activeMail.createdAtMin)}
                         </div>
                       </div>
                     </div>
@@ -509,6 +614,16 @@ export function MailApp() {
                     )}
                   </div>
                 </div>
+
+                {activeMail.senderDomain !== 'northstar.com' && (
+                  <div className="mt-3 flex items-center gap-2 rounded border border-[#F2D398] bg-[#FFF8E6] px-3 py-1.5 text-[11.5px] text-[#7A4F01]">
+                    <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#8A5A00]" />
+                    <span>
+                      <strong>External sender: {activeMail.senderDomain}</strong> — Verify sender
+                      domain and request authenticity before replying.
+                    </span>
+                  </div>
+                )}
 
                 <div className="mt-3 border-t border-[#EDEBE9] pt-3 text-[13px] leading-relaxed text-[#323130] select-text">
                   {activeMail.incomingBody}

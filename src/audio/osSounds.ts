@@ -109,6 +109,48 @@ function playHazardPing(): void {
   scheduleTone(ctx, 783.99, 0.14, 0.24, 0.038, 'triangle');
 }
 
+function playCalendarLineClearChime(linesCleared: number): void {
+  const ctx = getAudioContext();
+  if (!ctx) {
+    return;
+  }
+  scheduleTone(ctx, 587.33, 0, 0.11, 0.03, 'sine');
+  scheduleTone(ctx, 739.99, 0.075, 0.13, 0.032, 'sine');
+  scheduleTone(ctx, 880, 0.15, 0.2, 0.034, 'sine');
+  if (linesCleared >= 2) {
+    scheduleTone(ctx, 1174.66, 0.15, 0.24, 0.026, 'sine');
+    scheduleTone(ctx, 1479.98, 0.22, 0.26, 0.022, 'sine');
+  }
+}
+
+function playRewardChime(): void {
+  const ctx = getAudioContext();
+  if (!ctx) {
+    return;
+  }
+  scheduleTone(ctx, 783.99, 0, 0.1, 0.03, 'sine');
+  scheduleTone(ctx, 1046.5, 0.085, 0.18, 0.032, 'sine');
+}
+
+function playSoftLowAlert(): void {
+  const ctx = getAudioContext();
+  if (!ctx) {
+    return;
+  }
+  scheduleTone(ctx, 329.63, 0, 0.14, 0.03, 'triangle');
+  scheduleTone(ctx, 261.63, 0.12, 0.2, 0.028, 'triangle');
+}
+
+function playGentleSurpriseChime(): void {
+  const ctx = getAudioContext();
+  if (!ctx) {
+    return;
+  }
+  scheduleTone(ctx, 523.25, 0, 0.12, 0.026, 'sine');
+  scheduleTone(ctx, 659.25, 0.09, 0.14, 0.028, 'sine');
+  scheduleTone(ctx, 783.99, 0.18, 0.2, 0.024, 'sine');
+}
+
 export function handleSimulationAudio(events: SimulationEvent[]): void {
   if (events.length === 0 || useDesktopStore.getState().muted) {
     return;
@@ -133,8 +175,47 @@ export function handleSimulationAudio(events: SimulationEvent[]): void {
   }
 
   for (const event of events) {
+    if (event.kind === 'calendar_lines_cleared') {
+      playCalendarLineClearChime(event.linesCleared);
+      return;
+    }
+  }
+
+  for (const event of events) {
+    if (event.kind === 'bounty_completed' || event.kind === 'phishing_caught') {
+      playRewardChime();
+      return;
+    }
+  }
+
+  for (const event of events) {
+    if (event.kind === 'phishing_failed') {
+      playSoftLowAlert();
+      return;
+    }
+  }
+
+  for (const event of events) {
     if (event.kind === 'task_missed' || event.kind === 'hazard_expired') {
       playAlertTone();
+      return;
+    }
+  }
+
+  for (const event of events) {
+    if (event.kind === 'surprise_triggered') {
+      playGentleSurpriseChime();
+      return;
+    }
+  }
+
+  for (const event of events) {
+    if (event.kind === 'surprise_resolved') {
+      if (event.kpiDelta < 0) {
+        playSoftLowAlert();
+      } else {
+        playCompletionTone();
+      }
       return;
     }
   }
