@@ -514,7 +514,7 @@ export function SheetsApp() {
             }}
             onKeyDown={(e) => handleInputKeyDown(e, selectedCell)}
             placeholder="Edit value or formula and press Enter"
-            className="h-6 flex-1 rounded-xs border border-[#107C41]/45 bg-white px-2 font-mono text-[12px] text-[#201F1E] outline-none focus:border-[#107C41] tabular-nums"
+            className="h-6 flex-1 select-text rounded-xs border border-[#107C41]/45 bg-white px-2 font-mono text-[12px] text-[#201F1E] outline-none focus:border-[#107C41] tabular-nums"
           />
         ) : (
           <div className="flex h-6 flex-1 items-center truncate rounded-xs border border-[#EDEBE9] bg-[#FAF9F8] px-2 font-mono text-[12px] text-[#323130] tabular-nums">
@@ -783,9 +783,24 @@ export function SheetsApp() {
                           return (
                             <td
                               key={col.key}
-                              onClick={() => selectCell(rowIndex, col.key, false)}
-                              onDoubleClick={() => selectCell(rowIndex, col.key, true)}
-                              className={`relative border-r border-b border-[#E1DFDD] px-3 py-2 last:border-r-0 cursor-cell transition-colors ${
+                              onClick={() => {
+                                if (isEditing) {
+                                  if (document.activeElement !== inlineInputRef.current) {
+                                    inlineInputRef.current?.focus();
+                                  }
+                                  return;
+                                }
+                                selectCell(rowIndex, col.key, false);
+                              }}
+                              onDoubleClick={() => {
+                                if (isEditing) {
+                                  return;
+                                }
+                                selectCell(rowIndex, col.key, true);
+                              }}
+                              className={`relative border-r border-b border-[#E1DFDD] px-3 py-2 last:border-r-0 transition-colors ${
+                                isEditing ? 'cursor-text' : 'cursor-cell'
+                              } ${
                                 isRightAligned ? 'text-right tabular-nums' : 'text-left'
                               } ${
                                 isGuidedUnfixed
@@ -815,6 +830,8 @@ export function SheetsApp() {
                                   ref={inlineInputRef}
                                   type="text"
                                   value={draftValue}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => e.stopPropagation()}
                                   onChange={(e) => {
                                     const nextVal = e.target.value;
                                     setDraftValue(nextVal);
@@ -827,7 +844,7 @@ export function SheetsApp() {
                                     handleInputKeyDown(e, { rowIndex, colKey: col.key })
                                   }
                                   aria-label={`Edit cell ${getCellRef(activeSheet, { rowIndex, colKey: col.key })}`}
-                                  className={`w-full bg-white px-1 py-0 font-mono text-[12.5px] font-semibold text-[#201F1E] outline-none tabular-nums ${
+                                  className={`w-full select-text cursor-text bg-white px-1 py-0 font-mono text-[12.5px] font-semibold text-[#201F1E] outline-none tabular-nums ${
                                     isRightAligned ? 'text-right' : 'text-left'
                                   }`}
                                 />
