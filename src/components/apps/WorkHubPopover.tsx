@@ -30,6 +30,8 @@ import {
   formatShiftTime,
   getKpiTier,
   getPendingTaskCount,
+  getToolEarnableCharges,
+  getToolRemainingRunUses,
   getUnreadCounts,
   getWorkdayPeriod,
 } from '../../engine/simulation';
@@ -369,12 +371,22 @@ export function WorkHubPopover() {
               const meta = TOOL_METADATA[toolId];
               const isActive = tool.activeRemainingSec > 0;
               const onCooldown = tool.cooldownRemainingSec > 0;
+              const usesLeft = getToolRemainingRunUses(tool);
+              const earnable = getToolEarnableCharges(tool);
+              const capReached = tool.runCap !== null && usesLeft <= 0;
               const canActivate =
-                sim.phase === 'active' && tool.charges > 0 && !isActive && !onCooldown;
-              const streakPct = Math.min(
-                100,
-                Math.round((tool.streakProgress / Math.max(1, tool.streakNeeded)) * 100)
-              );
+                sim.phase === 'active' &&
+                !capReached &&
+                tool.charges > 0 &&
+                !isActive &&
+                !onCooldown;
+              const streakPct =
+                earnable <= 0
+                  ? 100
+                  : Math.min(
+                      100,
+                      Math.round((tool.streakProgress / Math.max(1, tool.streakNeeded)) * 100)
+                    );
 
               return (
                 <div
@@ -391,9 +403,22 @@ export function WorkHubPopover() {
                         )}
                         <span>{meta.name}</span>
                       </span>
-                      <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200">
-                        {tool.charges} / {tool.maxCharges}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {tool.runCap !== null && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ring-1 ${
+                              capReached
+                                ? 'bg-rose-50 text-[#A4262C] ring-rose-200'
+                                : 'bg-sky-50 text-[#005A9E] ring-sky-200'
+                            }`}
+                          >
+                            {usesLeft}/{tool.runCap} shift left
+                          </span>
+                        )}
+                        <span className="rounded bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 tabular-nums">
+                          {tool.charges} ready
+                        </span>
+                      </div>
                     </div>
                     <p className="mt-1 text-[11px] leading-snug text-slate-600">{meta.subtitle}</p>
                   </div>
@@ -401,14 +426,24 @@ export function WorkHubPopover() {
                   <div className="mt-3 space-y-2">
                     <div>
                       <div className="flex items-center justify-between text-[10px] text-slate-500">
-                        <span>Streak charge progress</span>
                         <span>
-                          {tool.streakProgress} / {tool.streakNeeded}
+                          {capReached
+                            ? 'Shift limit reached'
+                            : earnable <= 0 && tool.runCap !== null
+                              ? 'Max shift templates earned'
+                              : 'Streak charge progress'}
+                        </span>
+                        <span className="tabular-nums">
+                          {tool.runCap !== null && earnable <= 0
+                            ? `${tool.usesThisRun}/${tool.runCap} used`
+                            : `${tool.streakProgress} / ${tool.streakNeeded}`}
                         </span>
                       </div>
                       <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
                         <div
-                          className="h-full bg-[#0078D4] transition-all duration-150"
+                          className={`h-full transition-all duration-150 ${
+                            capReached ? 'bg-slate-400' : 'bg-[#0078D4]'
+                          }`}
                           style={{ width: `${streakPct}%` }}
                         />
                       </div>
@@ -416,13 +451,15 @@ export function WorkHubPopover() {
 
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-medium text-slate-600 tabular-nums">
-                        {isActive
-                          ? `Active: ${Math.ceil(tool.activeRemainingSec)}s`
-                          : onCooldown
-                            ? `Cooldown: ${Math.ceil(tool.cooldownRemainingSec)}s`
-                            : tool.charges > 0
-                              ? 'Ready'
-                              : 'Build streak to earn'}
+                        {capReached
+                          ? `Limit reached (${tool.runCap}/${tool.runCap})`
+                          : isActive
+                            ? `Active: ${Math.ceil(tool.activeRemainingSec)}s`
+                            : onCooldown
+                              ? `Cooldown: ${Math.ceil(tool.cooldownRemainingSec)}s`
+                              : tool.charges > 0
+                                ? 'Ready'
+                                : 'Build streak to earn'}
                       </span>
                       <button
                         type="button"
@@ -434,7 +471,7 @@ export function WorkHubPopover() {
                             : 'cursor-not-allowed bg-slate-200 text-slate-500'
                         }`}
                       >
-                        {meta.actionLabel}
+                        {capReached ? 'Cap Reached' : meta.actionLabel}
                       </button>
                     </div>
                   </div>

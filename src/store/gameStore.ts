@@ -260,8 +260,37 @@ function dispatchSideEffects(
         pushToast({
           app: 'workhub',
           title: 'Spot-Check Bounty Cleared!',
-          body: `+${event.rewardScore} pts, +${event.rewardKpi} KPI, and +1 tool charge!`,
+          body:
+            event.grantedToolId === 'quick_template'
+              ? `+${event.rewardScore} pts, +${event.rewardKpi} KPI, and +1 Quick Template charge!`
+              : event.grantedToolId === 'dnd'
+                ? `+${event.rewardScore} pts, +${event.rewardKpi} KPI, and +1 Do Not Disturb charge!`
+                : `+${event.rewardScore} pts and +${event.rewardKpi} KPI (tool cap bonus included)!`,
           urgency: 'normal',
+        });
+        break;
+      case 'calendar_invalid_placement':
+        pushToast({
+          app: 'calendar',
+          title: 'Scheduling Conflict',
+          body: `${event.reason} (${event.kpiDelta} KPI)`,
+          urgency: 'high',
+        });
+        break;
+      case 'calendar_overbook_purge':
+        pushToast({
+          app: 'calendar',
+          title: 'Emergency Calendar Purge',
+          body: `Cleared ${event.archivedCols.length} overbooked day column${event.archivedCols.length === 1 ? '' : 's'} (${event.kpiDelta} KPI).`,
+          urgency: 'high',
+        });
+        break;
+      case 'audit_mistake':
+        pushToast({
+          app: event.app,
+          title: 'QA Audit Penalty',
+          body: event.reason,
+          urgency: 'high',
         });
         break;
       case 'tool_earned':

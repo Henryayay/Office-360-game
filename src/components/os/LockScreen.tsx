@@ -238,7 +238,7 @@ export function LockScreen() {
             <div className="flex items-center justify-between gap-3 border-t border-slate-200/80 pt-3">
               <div className="flex items-center gap-2 text-xs text-slate-500">
                 <Lock className="h-3.5 w-3.5 text-slate-400" />
-                <span>Domain credentials verified via Azure AD</span>
+                <span>Badge JM-4082 • Last sign-out: 01:18 AM</span>
               </div>
 
               <button

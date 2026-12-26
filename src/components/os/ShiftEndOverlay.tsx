@@ -94,12 +94,12 @@ export function ShiftEndOverlay() {
               <div className="flex items-center gap-2">
                 <Clock className="h-3.5 w-3.5 text-slate-500" />
                 <span>
-                  Scheduled: Immediate ({formatShiftTime(sim.shiftMinutes)}) • Badge Access Paused
+                  Scheduled: Immediate ({formatShiftTime(sim.shiftMinutes)}) • Badge JM-4082 Paused • Floor 4 Footage Preserved
                 </span>
               </div>
               <div className="flex items-center gap-2">
                 <Users className="h-3.5 w-3.5 text-slate-500" />
-                <span>Attendees: James McCloud (You), Alex Rivera (HRBP), IT Security</span>
+                <span>Attendees: James McCloud (JM-4082), Alex Rivera (HRBP), Marcus Webb (IT Security), Building Security (Lobby A)</span>
               </div>
             </div>
 
@@ -372,23 +372,28 @@ export function ShiftEndOverlay() {
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-3">
-            <button
-              type="button"
-              onClick={returnToLockScreen}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Sign Out</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => startShift(sim.difficulty, sim.modifier)}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[#0078D4] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#106EBE]"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Next Shift</span>
-            </button>
+          <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-3">
+            <span className="text-[11px] text-slate-400">
+              Badge JM-4082 clocked out • Floor 4 Annex B remains restricted
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={returnToLockScreen}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Sign Out</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => startShift(sim.difficulty, sim.modifier)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#0078D4] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#106EBE]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Next Shift</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Bookmark,
   Calendar,
   CheckCircle2,
   Clock,
   GripVertical,
+  Lock,
   RotateCw,
   Sparkles,
   Users,
@@ -131,14 +133,15 @@ function MiniPolyominoPreview({ shapeId, rotation, color }: MiniPolyominoPreview
   }, [cells]);
 
   const tone = BLOCK_TONES[color];
+  const tilePx = Math.max(dims.cols, dims.rows) >= 4 ? 8 : 9;
 
   return (
-    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded border border-[#EDEBE9] bg-[#FAF9F8] p-1">
+    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded border border-[#EDEBE9] bg-[#FAF9F8] p-1">
       <div
         className="grid gap-[2px]"
         style={{
-          gridTemplateColumns: `repeat(${dims.cols}, 10px)`,
-          gridTemplateRows: `repeat(${dims.rows}, 10px)`,
+          gridTemplateColumns: `repeat(${dims.cols}, ${tilePx}px)`,
+          gridTemplateRows: `repeat(${dims.rows}, ${tilePx}px)`,
         }}
       >
         {Array.from({ length: dims.rows * dims.cols }, (_, idx) => {
@@ -148,10 +151,9 @@ function MiniPolyominoPreview({ shapeId, rotation, color }: MiniPolyominoPreview
           return (
             <span
               key={idx}
+              style={{ width: tilePx, height: tilePx }}
               className={
-                active
-                  ? `h-[10px] w-[10px] rounded-[2px] ${tone.tileBg} shadow-2xs`
-                  : 'h-[10px] w-[10px]'
+                active ? `rounded-[2px] ${tone.tileBg} shadow-2xs` : undefined
               }
             />
           );
@@ -161,14 +163,77 @@ function MiniPolyominoPreview({ shapeId, rotation, color }: MiniPolyominoPreview
   );
 }
 
-function formatLineClearPreviewMessage(lines: number): string {
-  if (lines === 1) {
-    return 'Drop here to finalize 1 line (+280 pts, +5 KPI)!';
+function getTaskDisplayChips(task: CalendarTask): string[] {
+  if (task.constraintChips && task.constraintChips.length > 0) {
+    return task.constraintChips.filter((chip) => chip.toUpperCase() !== 'VIP');
   }
-  if (lines === 2) {
-    return 'DOUBLE LINE CLEAR (+650 pts, +10 KPI)!';
+  return task.constraintLabel ? [task.constraintLabel] : [];
+}
+
+function getConstraintChipClasses(chip: string): string {
+  const lower = chip.toLowerCase();
+  if (lower.startsWith('locked')) {
+    return 'border-[#C8C6C4] bg-[#EDEBE9] text-[#323130] font-semibold';
   }
-  return `TRIPLE+ LINE CLEAR (${lines} lines · +1100 pts, +15 KPI)!`;
+  if (lower.includes('buffer')) {
+    return 'border-[#C7CCF0] bg-[#EEF0FB] text-[#3730A3] font-semibold';
+  }
+  if (lower.startsWith('no ') && !lower.includes('12 pm') && !lower.includes('lunch')) {
+    return 'border-[#F2D398] bg-[#FFF4CE] text-[#7A4B00] font-semibold';
+  }
+  return 'border-[#B6DFDF] bg-[#E6F4F4] text-[#0E4A4D] font-medium';
+}
+
+function ConstraintChipList({ task }: { task: CalendarTask }) {
+  const chips = getTaskDisplayChips(task);
+  if (chips.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+      {chips.map((chip) => {
+        const isLockedChip = chip.toLowerCase().startsWith('locked');
+        return (
+          <span
+            key={chip}
+            className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] leading-tight ${getConstraintChipClasses(
+              chip
+            )}`}
+          >
+            {isLockedChip && <Lock className="h-2.5 w-2.5 shrink-0" />}
+            <span>{chip}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function formatLineClearPreviewMessage(
+  clearedRows: readonly number[],
+  clearedCols: readonly number[]
+): string {
+  const total = clearedRows.length + clearedCols.length;
+  if (total === 1) {
+    if (clearedCols.length === 1) {
+      return 'Drop here to finalize Full Day (+320 pts, +5.5 KPI)!';
+    }
+    return 'Drop here to finalize Hour Row (+180 pts, +3 KPI)!';
+  }
+  if (total === 2) {
+    return 'DOUBLE LINE CLEAR (+480 pts, +7 KPI)!';
+  }
+  return `TRIPLE+ LINE CLEAR (${total} lines · +800 pts, +10 KPI)!`;
+}
+
+interface FeedbackErrorState {
+  message: string;
+  kpiDelta?: number;
+}
+
+interface NoticeBannerState {
+  kind: 'celebration' | 'purge';
+  message: string;
 }
 
 export function CalendarApp() {
@@ -181,18 +246,21 @@ export function CalendarApp() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
   const [hoverCoord, setHoverCoord] = useState<{ col: number; row: number } | null>(null);
-  const [feedbackError, setFeedbackError] = useState<string | null>(null);
-  const [celebrationBanner, setCelebrationBanner] = useState<string | null>(null);
+  const [feedbackError, setFeedbackError] = useState<FeedbackErrorState | null>(null);
+  const [noticeBanner, setNoticeBanner] = useState<NoticeBannerState | null>(null);
 
-  const celebrationTimerRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
-      if (celebrationTimerRef.current !== null) {
-        window.clearTimeout(celebrationTimerRef.current);
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
       }
     };
   }, []);
+
+  const showVisualGuides =
+    sim.difficulty === 'intern' || sim.onboardingStep === 'calendar_intro';
 
   const calendarTasks = useMemo(
     () => sim.tasks.filter((t): t is CalendarTask => t.app === 'calendar'),
@@ -249,8 +317,25 @@ export function CalendarApp() {
     setHoverCoord(null);
   }, [selectedTask?.id]);
 
+  const holdDisabledReason = useMemo(() => {
+    if (!selectedTask) {
+      return 'No pending invite selected.';
+    }
+    if (selectedTask.priority === 'vip') {
+      return 'VIP invites cannot be placed on Tentative Hold.';
+    }
+    if (sim.calendarHoldLocked) {
+      return 'Hold is locked until you place your next meeting.';
+    }
+    return null;
+  }, [selectedTask, sim.calendarHoldLocked]);
+
   const handleHoldToggle = useCallback(
     (targetId: string) => {
+      const target = allPendingInvites.find((t) => t.id === targetId);
+      if (!target || target.priority === 'vip' || sim.calendarHoldLocked) {
+        return;
+      }
       const prevHeldId = sim.heldCalendarTaskId;
       const result = toggleHoldCalendarInvite(targetId);
       if (!result.changed) {
@@ -275,7 +360,7 @@ export function CalendarApp() {
       const nextQueue = nextPending.find((t) => t.id !== result.heldTaskId);
       setSelectedTaskId(nextQueue?.id ?? targetId);
     },
-    [sim.heldCalendarTaskId, toggleHoldCalendarInvite]
+    [allPendingInvites, sim.calendarHoldLocked, sim.heldCalendarTaskId, toggleHoldCalendarInvite]
   );
 
   useEffect(() => {
@@ -299,16 +384,20 @@ export function CalendarApp() {
 
       if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
-        rotateCalendarInvite(selectedTask.id);
+        if (!selectedTask.rotationLocked) {
+          rotateCalendarInvite(selectedTask.id);
+        }
       } else if (e.key === 'h' || e.key === 'H') {
         e.preventDefault();
-        handleHoldToggle(selectedTask.id);
+        if (!holdDisabledReason) {
+          handleHoldToggle(selectedTask.id);
+        }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [focusedApp, selectedTask, rotateCalendarInvite, handleHoldToggle]);
+  }, [focusedApp, selectedTask, holdDisabledReason, rotateCalendarInvite, handleHoldToggle]);
 
   const groupAnchors = useMemo(() => {
     const anchors = new Map<string, string>();
@@ -357,22 +446,19 @@ export function CalendarApp() {
     [hoverValidation]
   );
 
-  const previewClearedLines =
-    hoverValidation?.valid
-      ? hoverValidation.clearedRows.length + hoverValidation.clearedCols.length
-      : 0;
+  const previewClearedLines = hoverValidation?.valid
+    ? hoverValidation.clearedRows.length + hoverValidation.clearedCols.length
+    : 0;
 
-  const triggerCelebration = (linesCleared: number) => {
-    if (celebrationTimerRef.current !== null) {
-      window.clearTimeout(celebrationTimerRef.current);
+  const triggerNotice = (kind: 'celebration' | 'purge', message: string) => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
     }
-    setCelebrationBanner(
-      `Schedule Finalized: ${linesCleared} line(s) archived! Space cleared & bonus awarded.`
-    );
-    celebrationTimerRef.current = window.setTimeout(() => {
-      setCelebrationBanner(null);
-      celebrationTimerRef.current = null;
-    }, 3000);
+    setNoticeBanner({ kind, message });
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNoticeBanner(null);
+      noticeTimerRef.current = null;
+    }, 3400);
   };
 
   const handlePlaceAtCell = (col: number, row: number, explicitTaskId?: string) => {
@@ -385,7 +471,10 @@ export function CalendarApp() {
 
     const result = submitCalendarPiece(target.id, col, row, target.rotation);
     if (!result.accepted) {
-      setFeedbackError(result.reason ?? 'Cannot place meeting block here.');
+      setFeedbackError({
+        message: result.reason ?? 'Cannot place meeting block here.',
+        kpiDelta: result.kpiDelta,
+      });
       return;
     }
 
@@ -393,8 +482,33 @@ export function CalendarApp() {
     setHoverCoord(null);
     setDraggingTaskId(null);
 
-    if (result.linesCleared > 0) {
-      triggerCelebration(result.linesCleared);
+    const purgeEvent = result.events.find(
+      (e): e is Extract<typeof e, { kind: 'calendar_overbook_purge' }> =>
+        e.kind === 'calendar_overbook_purge'
+    );
+
+    if (purgeEvent) {
+      const purgedDays = purgeEvent.archivedCols
+        .map((c) => CALENDAR_DAY_LABELS[c] ?? `Day ${c + 1}`)
+        .join(', ');
+      triggerNotice(
+        'purge',
+        `Overbook Purge: Calendar jammed — cleared ${purgedDays} (${purgeEvent.kpiDelta} KPI · Streak reset).`
+      );
+    } else if (result.linesCleared > 0) {
+      const clearEvent = result.events.find(
+        (e): e is Extract<typeof e, { kind: 'calendar_lines_cleared' }> =>
+          e.kind === 'calendar_lines_cleared'
+      );
+      const bonusSummary = clearEvent
+        ? `+${clearEvent.bonusPoints} pts, +${clearEvent.bonusKpi} KPI`
+        : 'bonus awarded';
+      triggerNotice(
+        'celebration',
+        `Schedule Finalized: ${result.linesCleared} line${
+          result.linesCleared === 1 ? '' : 's'
+        } cleared (${bonusSummary})!`
+      );
     }
 
     const nextPending = result.state.tasks
@@ -405,6 +519,7 @@ export function CalendarApp() {
   };
 
   const selectedAngle = selectedTask ? selectedTask.rotation * 90 : 0;
+  const isSelectedRotationLocked = Boolean(selectedTask?.rotationLocked);
 
   return (
     <div className="flex h-full flex-col bg-white text-[#201F1E] select-none font-sans text-[13px]">
@@ -429,38 +544,62 @@ export function CalendarApp() {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={!selectedTask}
+            disabled={!selectedTask || isSelectedRotationLocked}
+            title={
+              isSelectedRotationLocked
+                ? 'This meeting series has a locked orientation.'
+                : 'Rotate meeting block 90° (R or Right-Click)'
+            }
             onClick={() => {
-              if (selectedTask) {
+              if (selectedTask && !selectedTask.rotationLocked) {
                 rotateCalendarInvite(selectedTask.id);
               }
             }}
             className="inline-flex items-center gap-1.5 rounded border border-[#C8C6C4] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#201F1E] shadow-2xs transition-colors hover:border-[#038387] hover:bg-[#F0F9F9] disabled:cursor-not-allowed disabled:border-[#E1DFDD] disabled:bg-[#F3F2F1] disabled:text-[#A19F9D] tabular-nums"
           >
-            <RotateCw className="h-3.5 w-3.5 text-[#038387]" />
-            <span>Rotate Series (R)</span>
-            <span className="rounded bg-[#E6F4F4] px-1 py-0.5 text-[10px] font-semibold text-[#038387]">
-              {selectedAngle}°
-            </span>
+            {isSelectedRotationLocked ? (
+              <>
+                <Lock className="h-3.5 w-3.5 text-[#605E5C]" />
+                <span>Orientation Locked</span>
+                <span className="rounded bg-[#EDEBE9] px-1 py-0.5 text-[10px] font-semibold text-[#605E5C]">
+                  {selectedAngle}°
+                </span>
+              </>
+            ) : (
+              <>
+                <RotateCw className="h-3.5 w-3.5 text-[#038387]" />
+                <span>Rotate Series (R)</span>
+                <span className="rounded bg-[#E6F4F4] px-1 py-0.5 text-[10px] font-semibold text-[#038387]">
+                  {selectedAngle}°
+                </span>
+              </>
+            )}
           </button>
 
           <button
             type="button"
-            disabled={!selectedTask}
+            disabled={!selectedTask || Boolean(holdDisabledReason)}
+            title={holdDisabledReason ?? 'Park invite in Tentative Hold (timer keeps running)'}
             onClick={() => {
-              if (selectedTask) {
+              if (selectedTask && !holdDisabledReason) {
                 handleHoldToggle(selectedTask.id);
               }
             }}
             className="inline-flex items-center gap-1.5 rounded border border-[#C8C6C4] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#201F1E] shadow-2xs transition-colors hover:border-[#038387] hover:bg-[#F0F9F9] disabled:cursor-not-allowed disabled:border-[#E1DFDD] disabled:bg-[#F3F2F1] disabled:text-[#A19F9D]"
           >
             <Bookmark className="h-3.5 w-3.5 text-[#038387]" />
-            <span>Tentative Hold (H)</span>
+            <span>
+              {sim.calendarHoldLocked
+                ? 'Hold Locked'
+                : selectedTask?.priority === 'vip'
+                  ? 'VIP (No Hold)'
+                  : 'Tentative Hold (H)'}
+            </span>
           </button>
         </div>
 
         <span className="hidden truncate text-[11px] text-[#605E5C] sm:inline">
-          R / Right-Click: Rotate · Fill a full Day or Hour row to finalize &amp; clear
+          R / Right-Click: Rotate · Verify constraints before dropping (invalid drops cost KPI)
         </span>
       </div>
 
@@ -469,7 +608,9 @@ export function CalendarApp() {
           <div className="shrink-0 border-b border-[#E1DFDD] bg-[#F3F2F1]/70 p-2.5">
             <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-semibold tracking-wider text-[#605E5C] uppercase">
               <span>Tentative Hold</span>
-              <span className="font-mono text-[10px] text-[#038387]">H</span>
+              <span className="font-mono text-[10px] text-[#605E5C]">
+                {sim.calendarHoldLocked ? 'LOCKED · PLACE 1' : 'H · TIMER ACTIVE'}
+              </span>
             </div>
 
             {heldTask ? (
@@ -492,37 +633,58 @@ export function CalendarApp() {
                     : 'border-[#038387]/60 bg-white hover:border-[#038387]'
                 }`}
               >
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
                   <MiniPolyominoPreview
                     shapeId={heldTask.shapeId}
                     rotation={heldTask.rotation}
                     color={heldTask.color}
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[12px] font-semibold text-[#201F1E]">
-                      {heldTask.title}
+                    <div className="flex items-center gap-1">
+                      <span className="truncate text-[12px] font-semibold text-[#201F1E]">
+                        {heldTask.title}
+                      </span>
+                      {heldTask.rotationLocked && (
+                        <Lock className="h-3 w-3 shrink-0 text-[#605E5C]" />
+                      )}
                     </div>
                     <div className="truncate text-[10.5px] text-[#605E5C]">
                       {heldTask.organizer}
                     </div>
                     <div className="mt-1 flex items-center justify-between gap-1">
-                      <span className="text-[10px] text-[#605E5C] tabular-nums">
+                      <span
+                        className={`text-[10px] tabular-nums ${
+                          heldTask.dueAtMin - sim.shiftMinutes <= 20
+                            ? 'font-semibold text-[#A4262C]'
+                            : 'text-[#605E5C]'
+                        }`}
+                      >
                         Due {formatShiftTime(heldTask.dueAtMin)}
                       </span>
                       <button
                         type="button"
-                        onClick={() => handleHoldToggle(heldTask.id)}
-                        className="rounded border border-[#038387]/40 bg-[#E6F4F4] px-1.5 py-0.5 text-[10px] font-semibold text-[#038387] transition-colors hover:bg-[#038387] hover:text-white"
+                        disabled={sim.calendarHoldLocked}
+                        title={
+                          sim.calendarHoldLocked
+                            ? 'Place a meeting before swapping Hold again (you can still drag this card to the grid).'
+                            : 'Swap back into active queue (H)'
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleHoldToggle(heldTask.id);
+                        }}
+                        className="rounded border border-[#038387]/40 bg-[#E6F4F4] px-1.5 py-0.5 text-[10px] font-semibold text-[#038387] transition-colors hover:bg-[#038387] hover:text-white disabled:cursor-not-allowed disabled:border-[#E1DFDD] disabled:bg-[#F3F2F1] disabled:text-[#A19F9D]"
                       >
-                        Swap In (H)
+                        {sim.calendarHoldLocked ? 'Locked' : 'Swap In (H)'}
                       </button>
                     </div>
                   </div>
                 </div>
+                <ConstraintChipList task={heldTask} />
               </div>
             ) : (
               <div className="rounded border border-dashed border-[#C8C6C4] bg-white/70 px-2.5 py-2.5 text-center text-[11px] text-[#605E5C]">
-                Tentative Hold empty (Press H to park an invite)
+                Tentative Hold empty (H parks 1 non-VIP invite · SLA keeps ticking)
               </div>
             )}
           </div>
@@ -549,7 +711,7 @@ export function CalendarApp() {
                 </div>
                 <div className="mt-0.5 text-[11px]">
                   {heldTask
-                    ? 'Swap in or drop your held invite onto the week.'
+                    ? 'Click or drag your held invite directly onto the week.'
                     : 'All scheduling requests are placed.'}
                 </div>
               </div>
@@ -558,6 +720,7 @@ export function CalendarApp() {
                 const isSelected = selectedTask?.id === invite.id;
                 const minsLeft = invite.dueAtMin - sim.shiftMinutes;
                 const isUrgentDue = minsLeft <= 20;
+                const isVip = invite.priority === 'vip';
 
                 return (
                   <div
@@ -576,8 +739,12 @@ export function CalendarApp() {
                     }}
                     className={`cursor-grab rounded border p-2 transition-colors active:cursor-grabbing ${
                       isSelected
-                        ? 'border-[#038387] border-l-[3px] bg-[#F0F9F9] shadow-2xs'
-                        : 'border-[#E1DFDD] bg-white hover:border-[#C8C6C4]'
+                        ? isVip
+                          ? 'border-[#C4314B] border-l-[3px] bg-[#FDF0F2]/60 shadow-2xs'
+                          : 'border-[#038387] border-l-[3px] bg-[#F0F9F9] shadow-2xs'
+                        : isVip
+                          ? 'border-[#F1C1C9] bg-[#FFF9FA] hover:border-[#C4314B]'
+                          : 'border-[#E1DFDD] bg-white hover:border-[#C8C6C4]'
                     }`}
                   >
                     <div className="flex items-start gap-2">
@@ -592,6 +759,17 @@ export function CalendarApp() {
                           <span className="truncate text-[12px] font-semibold text-[#201F1E]">
                             {invite.title}
                           </span>
+                          {isVip && (
+                            <span className="shrink-0 rounded bg-[#C4314B] px-1 py-0.5 text-[9px] font-bold tracking-wide text-white uppercase">
+                              VIP
+                            </span>
+                          )}
+                          {invite.rotationLocked && (
+                            <Lock
+                              className="h-3 w-3 shrink-0 text-[#605E5C]"
+                              aria-label="Orientation locked"
+                            />
+                          )}
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-1 text-[10.5px] text-[#605E5C]">
                           <span className="inline-flex min-w-0 items-center gap-1 truncate">
@@ -612,9 +790,7 @@ export function CalendarApp() {
                       </div>
                     </div>
 
-                    <div className="mt-1.5 rounded bg-[#F3F2F1] px-2 py-1 text-[10.5px] text-[#323130]">
-                      {invite.constraintLabel}
-                    </div>
+                    <ConstraintChipList task={invite} />
                   </div>
                 );
               })
@@ -649,40 +825,76 @@ export function CalendarApp() {
         </aside>
 
         <main className="flex min-w-0 flex-1 flex-col bg-white">
-          {celebrationBanner ? (
-            <div className="flex shrink-0 items-center gap-2 border-b border-[#9FD89F] bg-[#DFF6DD] px-3 py-1.5 text-[12px] font-semibold text-[#0B5A2E]">
-              <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#107C41]" />
-              <span>{celebrationBanner}</span>
+          {noticeBanner ? (
+            <div
+              className={`flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-[12px] font-semibold ${
+                noticeBanner.kind === 'purge'
+                  ? 'border-[#F1707B]/60 bg-[#FDE7E9] text-[#A4262C]'
+                  : 'border-[#9FD89F] bg-[#DFF6DD] text-[#0B5A2E]'
+              }`}
+            >
+              {noticeBanner.kind === 'purge' ? (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#A4262C]" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#107C41]" />
+              )}
+              <span>{noticeBanner.message}</span>
             </div>
           ) : feedbackError ? (
-            <div className="flex shrink-0 items-center gap-2 border-b border-[#F1707B]/50 bg-[#FDE7E9] px-3 py-1.5 text-[12px] text-[#A4262C]">
-              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              <span className="font-medium">{feedbackError}</span>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#F1707B]/60 bg-[#FDE7E9] px-3 py-1.5 text-[12px] text-[#A4262C]">
+              <span className="inline-flex min-w-0 items-center gap-2">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate font-medium">{feedbackError.message}</span>
+              </span>
+              {typeof feedbackError.kpiDelta === 'number' && feedbackError.kpiDelta < 0 && (
+                <span className="shrink-0 rounded bg-[#A4262C] px-1.5 py-0.5 text-[10.5px] font-bold text-white tabular-nums">
+                  {feedbackError.kpiDelta} KPI · Streak Reset
+                </span>
+              )}
             </div>
-          ) : previewClearedLines > 0 ? (
+          ) : previewClearedLines > 0 && hoverValidation ? (
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#9FD89F] bg-[#DFF6DD] px-3 py-1.5 text-[12px] font-semibold text-[#0B5A2E]">
               <span className="inline-flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#107C41]" />
-                {formatLineClearPreviewMessage(previewClearedLines)}
+                {formatLineClearPreviewMessage(
+                  hoverValidation.clearedRows,
+                  hoverValidation.clearedCols
+                )}
               </span>
               <span className="shrink-0 text-[11px] text-[#107C41]">
                 Click or release to finalize
               </span>
             </div>
-          ) : hoverValidation && !hoverValidation.valid && hoverValidation.reason ? (
+          ) : showVisualGuides &&
+            hoverValidation &&
+            !hoverValidation.valid &&
+            hoverValidation.reason ? (
             <div className="flex shrink-0 items-center gap-2 border-b border-[#F1707B]/50 bg-[#FDE7E9]/85 px-3 py-1.5 text-[11.5px] text-[#A4262C]">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate font-medium">{hoverValidation.reason}</span>
-              <span className="ml-auto shrink-0 text-[11px]">Press R or right-click to rotate</span>
+              {!isSelectedRotationLocked && (
+                <span className="ml-auto shrink-0 text-[11px]">
+                  Press R or right-click to rotate
+                </span>
+              )}
             </div>
           ) : selectedTask ? (
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-[#D6ECEC] bg-[#F0F9F9] px-3 py-1.5 text-[11.5px] text-[#113D3F]">
-              <span className="min-w-0 truncate">
-                Placing <strong className="font-semibold">{selectedTask.title}</strong> ·{' '}
-                <span>{selectedTask.constraintLabel}</span>
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                <span>Placing</span>
+                <strong className="truncate font-semibold">{selectedTask.title}</strong>
+                {selectedTask.priority === 'vip' && (
+                  <span className="shrink-0 rounded bg-[#C4314B] px-1 py-0.5 text-[9px] font-bold text-white uppercase">
+                    VIP
+                  </span>
+                )}
+                <span className="text-[#038387]">·</span>
+                <span className="truncate">{selectedTask.constraintLabel}</span>
               </span>
               <span className="shrink-0 text-[11px] text-[#038387]">
-                Click or drop on grid · Right-click rotates
+                {isSelectedRotationLocked
+                  ? 'Orientation locked · Click or drop on grid'
+                  : 'Click or drop on grid · Right-click rotates'}
               </span>
             </div>
           ) : (
@@ -697,7 +909,8 @@ export function CalendarApp() {
                 <div className="w-[68px] shrink-0" />
                 <div className="grid flex-1 grid-cols-5 border-t border-r border-l border-[#D2D0CE] bg-[#FAF9F8]">
                   {CALENDAR_DAY_LABELS.map((dayLabel, col) => {
-                    const hasDayRestriction = Boolean(selectedTask?.allowedDays);
+                    const hasDayRestriction =
+                      showVisualGuides && Boolean(selectedTask?.allowedDays);
                     const isAllowedDay =
                       !hasDayRestriction || selectedTask!.allowedDays!.includes(col);
                     const isPreviewClearedCol = clearedColSet.has(col);
@@ -728,18 +941,20 @@ export function CalendarApp() {
                   style={{ height: CALENDAR_HOURS * CELL_HEIGHT_PX }}
                 >
                   {AXIS_HOUR_INDICES.map((row) => {
+                    const showHourGuide =
+                      showVisualGuides && Boolean(selectedTask?.allowedHours);
                     const isAllowedHour =
-                      !selectedTask?.allowedHours ||
-                      selectedTask.allowedHours.includes(row) ||
+                      !showHourGuide ||
+                      selectedTask!.allowedHours!.includes(row) ||
                       (row === CALENDAR_HOURS &&
-                        selectedTask.allowedHours.includes(CALENDAR_HOURS - 1));
+                        selectedTask!.allowedHours!.includes(CALENDAR_HOURS - 1));
 
                     return (
                       <div
                         key={row}
                         style={{ top: row * CELL_HEIGHT_PX }}
                         className={`absolute right-2 -translate-y-1/2 text-[10.5px] leading-none ${
-                          selectedTask?.allowedHours
+                          showHourGuide
                             ? isAllowedHour
                               ? 'font-semibold text-[#038387]'
                               : 'text-[#A19F9D]'
@@ -758,7 +973,7 @@ export function CalendarApp() {
                   onMouseLeave={() => setHoverCoord(null)}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    if (selectedTask) {
+                    if (selectedTask && !selectedTask.rotationLocked) {
                       rotateCalendarInvite(selectedTask.id);
                     }
                   }}
@@ -773,9 +988,11 @@ export function CalendarApp() {
                         clearedRowSet.has(row) || clearedColSet.has(col);
 
                       const restrictedDay =
+                        showVisualGuides &&
                         selectedTask?.allowedDays !== undefined &&
                         !selectedTask.allowedDays.includes(col);
                       const restrictedHour =
+                        showVisualGuides &&
                         selectedTask?.allowedHours !== undefined &&
                         !selectedTask.allowedHours.includes(row);
                       const isRestricted = restrictedDay || restrictedHour;
@@ -848,9 +1065,14 @@ export function CalendarApp() {
                                     {cell.title}
                                   </div>
                                   <div
-                                    className={`mt-0.5 truncate text-[9.5px] leading-tight ${tone.subtext}`}
+                                    className={`mt-0.5 flex items-center gap-1 truncate text-[9.5px] leading-tight ${tone.subtext}`}
                                   >
-                                    {cell.fixed ? `${cell.organizer} · Fixed` : cell.organizer}
+                                    <span className="truncate">{cell.organizer}</span>
+                                    {cell.fixed && (
+                                      <span className="shrink-0 rounded bg-[#E1DFDD] px-1 text-[8.5px] font-semibold text-[#323130] uppercase">
+                                        Fixed
+                                      </span>
+                                    )}
                                   </div>
                                 </>
                               )}
@@ -864,9 +1086,11 @@ export function CalendarApp() {
                           {isGhost && (
                             <div
                               className={`pointer-events-none absolute inset-[1px] z-20 rounded-[2px] ${
-                                isGhostValid
-                                  ? 'border-2 border-[#107C41] bg-[#DFF6DD]/75'
-                                  : 'border-2 border-dashed border-[#A4262C] bg-[#FDE7E9]/80'
+                                showVisualGuides
+                                  ? isGhostValid
+                                    ? 'border-2 border-[#107C41] bg-[#DFF6DD]/75'
+                                    : 'border-2 border-dashed border-[#A4262C] bg-[#FDE7E9]/80'
+                                  : 'border-2 border-[#038387] bg-[#038387]/15'
                               }`}
                             />
                           )}

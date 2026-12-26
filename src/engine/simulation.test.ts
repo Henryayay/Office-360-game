@@ -4,12 +4,15 @@ import {
   CALENDAR_DAY_LABELS,
   CALENDAR_HOURS,
   DIFFICULTY_CONFIG,
+  DIFFICULTY_ORDER,
   INITIAL_KPI_SCORE,
   POLYOMINO_SHAPES,
   SHIFT_DURATION_MINUTES,
   SHIFT_MODIFIER_CONFIG,
+  SHIFT_MODIFIER_ORDER,
   SLIDE_CANVAS_HEIGHT,
   SLIDE_CANVAS_WIDTH,
+  SLIDE_SNAP_TOLERANCE_BY_DIFFICULTY,
   SLIDE_SNAP_TOLERANCE_PX,
   formatHourRow,
   rotateShapeCells,
@@ -28,6 +31,7 @@ import {
   ONBOARDING_NOTEPAD_TEXT,
   SHEET_TEMPLATES,
   SLIDE_TEMPLATES,
+  getInitialFixedCalendarCells,
 } from './contentBank';
 import {
   activateTool,
@@ -43,8 +47,12 @@ import {
   formatShiftTime,
   getKpiTier,
   getPendingTaskCount,
+  getTaskComplexityTier,
+  getToolEarnableCharges,
+  getToolRemainingRunUses,
   getUnreadCounts,
   getWorkdayPeriod,
+  hasAnyValidPlacement,
   placeCalendarPiece,
   postponeHazard,
   reportMailPhishing,
@@ -158,7 +166,7 @@ describe('content bank invariants and rebalanced config', () => {
           ).toBe(true);
         }
         if (el.issueKind === 'insert_chart') {
-          expect(el.chartOptions?.length).toBe(3);
+          expect(el.chartOptions?.length).toBe(4);
           expect(el.chartOptions?.filter((o) => o.correct).length).toBe(1);
         }
         if (el.issueKind === 'fix_typo') {
@@ -186,10 +194,15 @@ describe('content bank invariants and rebalanced config', () => {
     expect(INITIAL_KPI_SCORE).toBe(85);
     expect(DIFFICULTY_CONFIG.intern.shiftRealSeconds).toBe(720);
     expect(DIFFICULTY_CONFIG.intern.baseSpawnIntervalSec).toBe(28);
-    expect(DIFFICULTY_CONFIG.intern.slaMultiplier).toBe(1.65);
+    expect(DIFFICULTY_CONFIG.intern.slaMultiplier).toBe(1.6);
     expect(DIFFICULTY_CONFIG.analyst.baseSpawnIntervalSec).toBe(22);
+    expect(DIFFICULTY_CONFIG.analyst.backlogThreshold).toBe(5);
     expect(DIFFICULTY_CONFIG.manager.backlogThreshold).toBe(5);
     expect(DIFFICULTY_CONFIG.vp.kpiDrainPerOverflowTaskPerSec).toBe(0.78);
+    expect(DIFFICULTY_CONFIG.intern.quickTemplateRunCap).toBe(3);
+    expect(DIFFICULTY_CONFIG.analyst.quickTemplateRunCap).toBe(3);
+    expect(DIFFICULTY_CONFIG.manager.quickTemplateRunCap).toBe(2);
+    expect(DIFFICULTY_CONFIG.vp.quickTemplateRunCap).toBe(1);
 
     const internSim = createInitialSimulation('intern', makeSeededRng(1));
     const managerSim = createInitialSimulation('manager', makeSeededRng(2));
@@ -197,8 +210,10 @@ describe('content bank invariants and rebalanced config', () => {
     expect(internSim.tools.dnd.charges).toBe(1);
     expect(internSim.tools.dnd.streakNeeded).toBe(3);
     expect(internSim.tools.quick_template.charges).toBe(2);
+    expect(internSim.tools.quick_template.runCap).toBe(3);
     expect(internSim.tools.quick_template.streakNeeded).toBe(4);
     expect(managerSim.tools.quick_template.charges).toBe(1);
+    expect(managerSim.tools.quick_template.runCap).toBe(2);
   });
 });
 
@@ -496,6 +511,8 @@ describe('sheets auditing across value_fix, formula_pick, and flag_anomaly', () 
       fileName: 'Q3_APAC.xlsx',
       sheetTab: 'Summary',
       title: 'Value Fix Test',
+      auditBrief: 'Verify total revenue.',
+      auditErrors: 0,
       columns: [
         { key: 'hub', label: 'Hub', align: 'left' },
         { key: 'rev', label: 'Revenue', align: 'right' },
@@ -524,6 +541,8 @@ describe('sheets auditing across value_fix, formula_pick, and flag_anomaly', () 
       fileName: 'Cloud_Spend.xlsx',
       sheetTab: 'Infra',
       title: 'Formula Pick Test',
+      auditBrief: 'Fix broken total formula.',
+      auditErrors: 0,
       columns: [
         { key: 'item', label: 'Item', align: 'left' },
         { key: 'actual', label: 'Actual', align: 'right' },
@@ -554,6 +573,8 @@ describe('sheets auditing across value_fix, formula_pick, and flag_anomaly', () 
       fileName: 'Expenses.xlsx',
       sheetTab: 'Claims',
       title: 'Anomaly Audit Test',
+      auditBrief: 'Flag out-of-policy expenses.',
+      auditErrors: 0,
       columns: [
         { key: 'desc', label: 'Desc', align: 'left' },
         { key: 'amount', label: 'Amount', align: 'right' },
@@ -737,7 +758,7 @@ describe('calendar tetris 5x8 weekly spatial puzzle', () => {
     expect(rowRes.clearedRows).toEqual([2]);
     expect(rowRes.state.calendarBoard[2]!.every((cell) => cell === null)).toBe(true);
     expect(rowRes.state.stats.calendarLinesCleared).toBe(1);
-    expect(rowRes.state.kpiScore).toBe(80.5);
+    expect(rowRes.state.kpiScore).toBe(77.5);
     expect(rowRes.events.some((e) => e.kind === 'calendar_lines_cleared')).toBe(true);
 
     const comboBoard = createEmptyCalendarBoard();
@@ -795,14 +816,14 @@ describe('calendar tetris 5x8 weekly spatial puzzle', () => {
       expect(comboRes.state.calendarBoard[r]![4]).toBeNull();
     }
     expect(comboRes.state.stats.calendarLinesCleared).toBe(2);
-    expect(comboRes.state.kpiScore).toBe(75.5);
+    expect(comboRes.state.kpiScore).toBe(71.5);
     const clearEv = comboRes.events.find((e) => e.kind === 'calendar_lines_cleared');
     expect(clearEv && clearEv.kind === 'calendar_lines_cleared' ? clearEv.bonusPoints : 0).toBe(
-      650
+      480
     );
   });
 
-  it('supports rotateCalendarTask and Tentative Hold with one-time SLA boost', () => {
+  it('supports rotateCalendarTask and Tentative Hold without free SLA boost (locked until next placement)', () => {
     const base = createInitialSimulation('analyst', makeSeededRng(33));
     const piece: CalendarTask = {
       id: 'cal-hold-1',
@@ -826,16 +847,16 @@ describe('calendar tetris 5x8 weekly spatial puzzle', () => {
     const held = toggleHoldCalendarTask(rotated.state, 'cal-hold-1');
     expect(held.changed).toBe(true);
     expect(held.heldTaskId).toBe('cal-hold-1');
+    expect(held.state.calendarHoldLocked).toBe(true);
     const heldTask = held.state.tasks.find((t): t is CalendarTask => t.id === 'cal-hold-1');
-    expect(heldTask?.dueAtMin).toBe(105);
-    expect(heldTask?.holdBonusUsed).toBe(true);
+    expect(heldTask?.dueAtMin).toBe(90);
 
     const unheld = toggleHoldCalendarTask(held.state, 'cal-hold-1');
     expect(unheld.heldTaskId).toBeNull();
+    expect(unheld.state.calendarHoldLocked).toBe(true);
 
     const reheld = toggleHoldCalendarTask(unheld.state, 'cal-hold-1');
-    const reheldTask = reheld.state.tasks.find((t): t is CalendarTask => t.id === 'cal-hold-1');
-    expect(reheldTask?.dueAtMin).toBe(105);
+    expect(reheld.changed).toBe(false);
   });
 
   it('auto-archives the fullest day column if board is crowded and blocks a pending piece', () => {
@@ -930,18 +951,19 @@ describe('chat triage, cross-app sheet lookup, and DND tool', () => {
     const rOpt = resolveChatTriage(s1, 'c1', optimalReply.id);
     expect(rOpt.accepted).toBe(true);
     expect(rOpt.quality).toBe('optimal');
-    expect(rOpt.state.kpiScore).toBe(76);
+    expect(rOpt.state.kpiScore).toBe(75.5);
     expect(rOpt.state.stats.currentStreak).toBe(1);
 
     const rNeu = resolveChatTriage(rOpt.state, 'c2', neutralReply.id);
     expect(rNeu.accepted).toBe(true);
-    expect(rNeu.state.kpiScore).toBe(78.5);
+    expect(rNeu.state.kpiScore).toBe(76.5);
     expect(rNeu.state.stats.currentStreak).toBe(1);
 
     const rBlu = resolveChatTriage(rNeu.state, 'c3', blunderReply.id);
     expect(rBlu.accepted).toBe(true);
-    expect(rBlu.state.kpiScore).toBe(73.5);
+    expect(rBlu.state.kpiScore).toBe(70.5);
     expect(rBlu.state.stats.currentStreak).toBe(0);
+    expect(rBlu.state.stats.tasksMissed).toBe(1);
   });
 
   it('verifies cross-app sheet lookup and blocks non-urgent chat spawns during DND', () => {
@@ -1018,7 +1040,7 @@ describe('mid-shift corporate surprise events, active buffs, and hazards', () =>
 
     const tookBreak = resolveSurprisePrompt(coffeeState, 'take_break');
     expect(tookBreak.resolved).toBe(true);
-    expect(tookBreak.state.kpiScore).toBe(80);
+    expect(tookBreak.state.kpiScore).toBe(78);
     expect(tookBreak.state.activeBuffs.some((b) => b.kind === 'coffee_boost')).toBe(true);
 
     const duringPause = tickSimulation(tookBreak.state, 3, makeSeededRng(42));
@@ -1039,7 +1061,7 @@ describe('mid-shift corporate surprise events, active buffs, and hazards', () =>
     const keptGrinding = resolveSurprisePrompt(coffeeState, 'keep_grinding');
     expect(keptGrinding.resolved).toBe(true);
     expect(keptGrinding.state.stats.score).toBe(250);
-    expect(keptGrinding.state.tools.quick_template.charges).toBe(3);
+    expect(keptGrinding.state.tools.quick_template.charges).toBe(2);
   });
 
   it('pauses spawns and doubles points during All-Hands Breather and awards Executive Spot-Check Bounty on 2 clears', () => {
@@ -1085,7 +1107,7 @@ describe('mid-shift corporate surprise events, active buffs, and hazards', () =>
 
     const first = resolveChatCrossApp(pausedTick.state, 'bounty-chat-0', '100');
     expect(first.accepted).toBe(true);
-    expect(first.state.stats.score).toBe(420);
+    expect(first.state.stats.score).toBe(500);
     const bountyMid = first.state.activeBuffs.find((b) => b.kind === 'spot_check_bounty');
     expect(bountyMid && bountyMid.kind === 'spot_check_bounty' ? bountyMid.completedCount : 0).toBe(
       1
@@ -1095,7 +1117,7 @@ describe('mid-shift corporate surprise events, active buffs, and hazards', () =>
     expect(second.accepted).toBe(true);
     expect(second.events.some((e) => e.kind === 'bounty_completed')).toBe(true);
     expect(second.state.activeBuffs.some((b) => b.kind === 'spot_check_bounty')).toBe(false);
-    expect(second.state.stats.score).toBeGreaterThanOrEqual(420 + 450 + 400);
+    expect(second.state.stats.score).toBeGreaterThanOrEqual(500 + 530 + 400);
     expect(second.state.kpiScore).toBe(90);
     expect(second.state.tools.quick_template.charges).toBe(2);
     expect(second.state.stats.surprisesCompleted).toBe(1);
@@ -1215,8 +1237,11 @@ describe('slides 365 mechanics', () => {
       slideNumber: 12,
       slideTitle: 'FY26 Targets',
       presenter: 'Hannah Brooks',
+      presenterNotes: 'Align KPI cards to top row.',
       issueKind: 'align_element',
       instruction: 'Align both offset KPI cards.',
+      totalIssues: 2,
+      mistakes: 0,
       elements: [
         {
           id: 'el-card-1',
@@ -1267,8 +1292,8 @@ describe('slides 365 mechanics', () => {
 
     const firstSnap = resolveSlideElement(state, 'slide-align-test', 'el-card-1', {
       kind: 'align',
-      x: 244,
-      y: 118,
+      x: 238,
+      y: 112,
     });
     expect(firstSnap.accepted).toBe(true);
     expect(firstSnap.completed).toBe(false);
@@ -1280,8 +1305,8 @@ describe('slides 365 mechanics', () => {
 
     const secondSnap = resolveSlideElement(firstSnap.state, 'slide-align-test', 'el-card-2', {
       kind: 'align',
-      x: 412,
-      y: 92,
+      x: 422,
+      y: 98,
     });
     expect(secondSnap.accepted).toBe(true);
     expect(secondSnap.completed).toBe(true);
@@ -1293,8 +1318,8 @@ describe('slides 365 mechanics', () => {
     expect(doneSlide.elements[1]?.y).toBe(104);
     expect(secondSnap.state.stats.slidesPolished).toBe(1);
     expect(secondSnap.state.stats.tasksCompleted).toBe(1);
-    expect(secondSnap.state.stats.score).toBe(240);
-    expect(secondSnap.state.kpiScore).toBe(76);
+    expect(secondSnap.state.stats.score).toBe(205);
+    expect(secondSnap.state.kpiScore).toBe(76.5);
   });
 
   it('rejects distractor charts and inserts the matching chart visual cleanly', () => {
@@ -1306,8 +1331,11 @@ describe('slides 365 mechanics', () => {
       slideNumber: 3,
       slideTitle: 'Quarterly ARR Growth',
       presenter: 'Hannah Brooks',
+      presenterNotes: 'Show Q1 to Q4 ARR progression.',
       issueKind: 'insert_chart',
       instruction: 'Insert the matching ARR growth chart.',
+      totalIssues: 1,
+      mistakes: 0,
       elements: [
         {
           id: 'el-slot',
@@ -1352,7 +1380,8 @@ describe('slides 365 mechanics', () => {
     });
     expect(wrongRes.accepted).toBe(false);
     expect(wrongRes.completed).toBe(false);
-    expect(wrongRes.reason).toContain('does not match');
+    expect(wrongRes.kpiDelta).toBe(-3);
+    expect(wrongRes.reason).toContain('contradicts');
 
     const rightRes = resolveSlideElement(state, 'slide-chart-test', 'el-slot', {
       kind: 'insert_chart',
@@ -1377,8 +1406,11 @@ describe('slides 365 mechanics', () => {
       slideNumber: 2,
       slideTitle: 'Q4 Revenue Forecast',
       presenter: 'David Park',
+      presenterNotes: 'Proofread headline before board deck.',
       issueKind: 'fix_typo',
       instruction: 'Fix the misspelled headline word.',
+      totalIssues: 1,
+      mistakes: 0,
       elements: [
         {
           id: 'el-head',
@@ -1445,8 +1477,11 @@ describe('daily shift modifiers', () => {
       slideNumber: 1,
       slideTitle: 'Score Test',
       presenter: 'David Park',
+      presenterNotes: 'Fix budget typo.',
       issueKind: 'fix_typo',
       instruction: 'Fix typo.',
+      totalIssues: 1,
+      mistakes: 0,
       elements: [
         {
           id: 'h1',
@@ -1481,9 +1516,9 @@ describe('daily shift modifiers', () => {
       'h1',
       { kind: 'fix_typo', text: 'Budget' }
     );
-    expect(stdScoreRes.state.stats.score).toBe(240);
+    expect(stdScoreRes.state.stats.score).toBe(185);
     expect(pitchScoreRes.state.stats.score).toBe(
-      Math.round(240 * SHIFT_MODIFIER_CONFIG.pitch_crunch.scoreMultiplier)
+      Math.round(185 * SHIFT_MODIFIER_CONFIG.pitch_crunch.scoreMultiplier)
     );
 
     const sampleSpawns = (modifier: 'standard' | 'pitch_crunch' | 'security_audit', count: number) => {
@@ -1593,5 +1628,524 @@ describe('day 1 intern onboarding flow', () => {
     expect(state.stats.tasksCompleted).toBe(5);
     expect(state.stats.crossAppResolved).toBe(1);
     expect(state.stats.slidesPolished).toBe(1);
+  });
+});
+
+describe('email quick_template hard per-run cap', () => {
+  it('enforces quickTemplateRunCap across all difficulties and blocks streak, bounty, and coffee_run bypasses', () => {
+    const expectedCaps = { intern: 3, analyst: 3, manager: 2, vp: 1 } as const;
+
+    for (const diff of DIFFICULTY_ORDER) {
+      const state = createInitialSimulation(diff, makeSeededRng(101));
+      const qt = state.tools.quick_template;
+      expect(qt.runCap).toBe(expectedCaps[diff]);
+      expect(qt.usesThisRun).toBe(0);
+      expect(qt.usesThisRun + qt.charges).toBeLessThanOrEqual(expectedCaps[diff]);
+      expect(getToolRemainingRunUses(qt)).toBe(expectedCaps[diff]);
+      expect(getToolEarnableCharges(qt)).toBe(expectedCaps[diff] - qt.charges);
+    }
+
+    const vpState = createInitialSimulation('vp', makeSeededRng(202));
+    expect(vpState.tools.quick_template.charges).toBe(1);
+    expect(vpState.tools.quick_template.runCap).toBe(1);
+    expect(getToolEarnableCharges(vpState.tools.quick_template)).toBe(0);
+
+    const phishingMail: MailTask = {
+      id: 'cap-phish-1',
+      app: 'mail',
+      mailKind: 'phishing',
+      from: 'IT Helpdesk',
+      fromRole: 'External',
+      senderDomain: 'northstar-login.co',
+      subject: 'Password reset',
+      incomingBody: 'Click now to verify credentials.',
+      replyTemplate: 'Reset complete.',
+      importance: 'high',
+      createdAtMin: 0,
+      dueAtMin: 60,
+      status: 'pending',
+    };
+    const skipPhish = activateTool({ ...vpState, tasks: [phishingMail] }, 'quick_template');
+    expect(skipPhish.activated).toBe(false);
+    expect(skipPhish.state.tools.quick_template.usesThisRun).toBe(0);
+    expect(skipPhish.state.tools.quick_template.charges).toBe(1);
+
+    const legit1: MailTask = {
+      id: 'cap-mail-1',
+      app: 'mail',
+      mailKind: 'quick',
+      from: 'Elena Morales',
+      fromRole: 'VP Ops',
+      senderDomain: 'northstar.com',
+      subject: 'Status check',
+      incomingBody: 'Need quick update.',
+      replyTemplate: 'On track for noon delivery.',
+      importance: 'normal',
+      createdAtMin: 0,
+      dueAtMin: 60,
+      status: 'pending',
+    };
+    const legit2: MailTask = { ...legit1, id: 'cap-mail-2' };
+    const used = activateTool({ ...vpState, tasks: [legit1, legit2] }, 'quick_template');
+    expect(used.activated).toBe(true);
+    expect(used.state.tools.quick_template.usesThisRun).toBe(1);
+    expect(used.state.tools.quick_template.charges).toBe(0);
+    expect(getToolRemainingRunUses(used.state.tools.quick_template)).toBe(0);
+    expect(used.state.stats.peakWpm).toBe(0);
+    expect(used.state.tools.quick_template.streakProgress).toBe(0);
+
+    const afterCooldown: SimulationState = {
+      ...used.state,
+      tools: {
+        ...used.state.tools,
+        quick_template: { ...used.state.tools.quick_template, cooldownRemainingSec: 0 },
+      },
+    };
+    const blocked = activateTool(afterCooldown, 'quick_template');
+    expect(blocked.activated).toBe(false);
+    expect(blocked.reason?.toLowerCase()).toContain('limit');
+
+    let streakState = afterCooldown;
+    for (let i = 0; i < 4; i += 1) {
+      const m: MailTask = { ...legit1, id: `streak-mail-${i}` };
+      const res = completeMailTask(
+        { ...streakState, tasks: [m] },
+        m.id,
+        { wpm: 60, charsTyped: m.replyTemplate.length, typos: 0 }
+      );
+      streakState = res.state;
+    }
+    expect(streakState.tools.quick_template.charges).toBe(0);
+    expect(streakState.tools.quick_template.usesThisRun).toBe(1);
+    expect(streakState.tools.quick_template.streakProgress).toBe(0);
+
+    const coffeeState: SimulationState = {
+      ...streakState,
+      surprisePrompt: {
+        kind: 'coffee_run',
+        title: 'Coffee Run',
+        body: 'Refuel or push through',
+        secondsLeft: 30,
+      },
+    };
+    const afterCoffee = resolveSurprisePrompt(coffeeState, 'keep_grinding');
+    expect(afterCoffee.resolved).toBe(true);
+    expect(afterCoffee.state.tools.quick_template.charges).toBe(0);
+    expect(afterCoffee.state.tools.quick_template.usesThisRun).toBe(1);
+
+    const bountyMail: MailTask = { ...legit1, id: 'bounty-mail-1' };
+    const bountyState: SimulationState = {
+      ...afterCoffee.state,
+      tasks: [bountyMail],
+      activeBuffs: [
+        {
+          kind: 'spot_check_bounty',
+          remainingSec: 60,
+          targetCount: 1,
+          completedCount: 0,
+          rewardScore: 400,
+          rewardKpi: 8,
+        },
+      ],
+    };
+    const afterBounty = completeMailTask(bountyState, bountyMail.id, {
+      wpm: 62,
+      charsTyped: bountyMail.replyTemplate.length,
+      typos: 0,
+    });
+    expect(afterBounty.state.tools.quick_template.charges).toBe(0);
+    expect(afterBounty.state.tools.quick_template.usesThisRun).toBe(1);
+  });
+});
+
+describe('reworked slides, sheets, chat, and calendar mechanics', () => {
+  it('validates all 12 slide templates, difficulty snap tolerances, fix_data, flag_word, and mistake penalties', () => {
+    expect(SLIDE_TEMPLATES.length).toBeGreaterThanOrEqual(12);
+    for (const tpl of SLIDE_TEMPLATES) {
+      expect(tpl.presenterNotes.trim().length).toBeGreaterThan(10);
+      expect(tpl.slaMinutes).toBeGreaterThanOrEqual(55);
+      expect(tpl.slaMinutes).toBeLessThanOrEqual(72);
+      const tieredDefects = tpl.elements.filter((el) => el.interactive);
+      expect(tieredDefects.length).toBeGreaterThanOrEqual(3);
+      for (const el of tpl.elements) {
+        expect(el.x).toBeGreaterThanOrEqual(0);
+        expect(el.y).toBeGreaterThanOrEqual(0);
+        expect(el.x + el.width).toBeLessThanOrEqual(SLIDE_CANVAS_WIDTH);
+        expect(el.y + el.height).toBeLessThanOrEqual(SLIDE_CANVAS_HEIGHT);
+      }
+    }
+
+    expect(SLIDE_SNAP_TOLERANCE_BY_DIFFICULTY.intern).toBe(12);
+    expect(SLIDE_SNAP_TOLERANCE_BY_DIFFICULTY.analyst).toBe(10);
+    expect(SLIDE_SNAP_TOLERANCE_BY_DIFFICULTY.vp).toBe(8);
+
+    const vpInit = createInitialSimulation('vp', makeSeededRng(303));
+    const customSlide: SlideTask = {
+      id: 'rework-slide-1',
+      app: 'slides',
+      deckName: 'Q4_Board_Review.pptx',
+      slideNumber: 2,
+      slideTitle: 'Q4 Revenue Update',
+      presenter: 'Elena Morales',
+      issueKind: 'fix_data',
+      instruction: 'Verify figures and copy against speaker notes.',
+      presenterNotes: 'Confirm NRR is 118.2% and fix copy.',
+      totalIssues: 2,
+      mistakes: 0,
+      elements: [
+        {
+          id: 'h1',
+          kind: 'headline',
+          label: 'Headline',
+          x: 24,
+          y: 20,
+          width: 400,
+          height: 44,
+          bodyText: 'Q4 Reveneu Performance',
+          typoWord: 'Reveneu',
+          correctWord: 'Revenue',
+          typoSuggestions: ['Revenue', 'Revenues', 'Review', 'Renewal'],
+          interactive: true,
+          resolved: false,
+          issueKind: 'fix_typo',
+        },
+        {
+          id: 'k1',
+          kind: 'kpi_card',
+          label: 'Net Retention',
+          x: 24,
+          y: 90,
+          width: 180,
+          height: 90,
+          bodyText: '112.4% NRR',
+          expectedValue: '118.2%',
+          interactive: true,
+          resolved: false,
+          issueKind: 'fix_data',
+        },
+      ],
+      createdAtMin: 0,
+      dueAtMin: 65,
+      status: 'pending',
+    };
+
+    const badWord = resolveSlideElement(
+      { ...vpInit, stats: { ...vpInit.stats, currentStreak: 3 }, tasks: [customSlide] },
+      customSlide.id,
+      'h1',
+      { kind: 'flag_word', word: 'Performance' }
+    );
+    expect(badWord.accepted).toBe(false);
+    expect(badWord.kpiDelta).toBe(-2);
+    expect(badWord.state.stats.currentStreak).toBe(0);
+
+    const goodWord = resolveSlideElement(badWord.state, customSlide.id, 'h1', {
+      kind: 'flag_word',
+      word: 'Reveneu',
+    });
+    expect(goodWord.accepted).toBe(true);
+    expect(goodWord.completed).toBe(false);
+
+    const badData = resolveSlideElement(goodWord.state, customSlide.id, 'k1', {
+      kind: 'fix_data',
+      value: '110.0%',
+    });
+    expect(badData.accepted).toBe(false);
+    expect(badData.kpiDelta).toBe(-4);
+
+    const fixTypo = resolveSlideElement(badData.state, customSlide.id, 'h1', {
+      kind: 'fix_typo',
+      text: 'Revenue',
+    });
+    expect(fixTypo.accepted).toBe(true);
+    expect(fixTypo.completed).toBe(false);
+
+    const fixData = resolveSlideElement(fixTypo.state, customSlide.id, 'k1', {
+      kind: 'fix_data',
+      value: '118.2% NRR',
+    });
+    expect(fixData.accepted).toBe(true);
+    expect(fixData.completed).toBe(true);
+  });
+
+  it('validates all 14 sheet templates, healthy-cell penalties, row-level flagging, and clean-sheet bonus', () => {
+    expect(SHEET_TEMPLATES.length).toBeGreaterThanOrEqual(14);
+    for (const tpl of SHEET_TEMPLATES) {
+      expect(tpl.rows.length).toBeGreaterThanOrEqual(5);
+      expect(tpl.defects.length).toBeGreaterThanOrEqual(2);
+      expect(tpl.auditBrief.trim().length).toBeGreaterThan(10);
+      expect((tpl.crossAppQueries ?? []).length).toBeGreaterThanOrEqual(3);
+      for (const defect of tpl.defects) {
+        const cleanVal = tpl.rows[defect.rowIndex]?.[defect.colKey];
+        expect(cleanVal).toBeDefined();
+      }
+    }
+
+    const analyst = createInitialSimulation('analyst', makeSeededRng(404));
+    const sheet: SheetTask = {
+      id: 'rework-sheet-1',
+      app: 'sheets',
+      fileName: 'Q4_Audit.xlsx',
+      sheetTab: 'Summary',
+      title: 'Q4 Audit',
+      auditBrief: 'Verify subtotals and flag policy violations over $1,200.',
+      auditErrors: 0,
+      columns: [
+        { key: 'item', label: 'Item' },
+        { key: 'amount', label: 'Amount', align: 'right' },
+      ],
+      rows: [
+        { item: 'Cloud Host', amount: '$400' },
+        { item: 'Executive Dinner', amount: '$1,850' },
+      ],
+      defects: [
+        {
+          rowIndex: 1,
+          colKey: 'amount',
+          auditKind: 'flag_anomaly',
+          currentValue: '$1,850',
+          expectedValue: 'FLAG',
+          resolvedDisplayValue: 'Flagged',
+          formulaHint: 'Flag items above $1,200 cap',
+          issueLabel: 'Exceeds $1,200 cap',
+          fixed: false,
+        },
+      ],
+      referenceKey: { label: 'Host', cellRef: 'B1', value: '$400' },
+      createdAtMin: 0,
+      dueAtMin: 60,
+      status: 'pending',
+    };
+
+    const healthyEdit = fixSheetCell(
+      { ...analyst, tasks: [sheet] },
+      sheet.id,
+      0,
+      'amount',
+      '$999'
+    );
+    expect(healthyEdit.accepted).toBe(false);
+    expect(healthyEdit.kpiDelta).toBe(-3);
+    expect(healthyEdit.state.kpiScore).toBe(analyst.kpiScore - 3);
+
+    const flagRes = flagSheetAnomaly(healthyEdit.state, sheet.id, 1, 'item');
+    expect(flagRes.accepted).toBe(true);
+    expect(flagRes.completed).toBe(true);
+  });
+
+  it('validates all 16 chat templates, 2-step pushback, blunder penalties, and cross-app stale detection', () => {
+    expect(CHAT_TRIAGE_TEMPLATES.length).toBeGreaterThanOrEqual(16);
+    for (const tpl of CHAT_TRIAGE_TEMPLATES) {
+      expect(tpl.replies.length).toBeGreaterThanOrEqual(4);
+      expect(tpl.replies.filter((r) => r.quality === 'optimal').length).toBe(1);
+      expect(tpl.replies.filter((r) => r.quality === 'neutral').length).toBe(1);
+      expect(tpl.replies.filter((r) => r.quality === 'blunder').length).toBeGreaterThanOrEqual(2);
+    }
+
+    const mgr = createInitialSimulation('manager', makeSeededRng(505));
+    const pushbackChat: ChatTask = {
+      id: 'rework-chat-1',
+      app: 'chat',
+      kind: 'triage',
+      sender: 'VP Sales',
+      senderRole: 'Sales',
+      channelLabel: '#deal-desk',
+      message: 'Can we approve a 25% discount without Deal Desk?',
+      replies: [
+        { id: 'opt', text: 'Route to Deal Desk first per policy.', quality: 'optimal', responseText: 'Hold firm.' },
+        { id: 'neu', text: 'Let me check later today.', quality: 'neutral', responseText: 'Slow.' },
+        { id: 'blu', text: 'Sure, approve it right now.', quality: 'blunder', responseText: 'Policy breach.' },
+      ],
+      followUp: {
+        message: 'Client says they walk without instant approval — final call?',
+        replies: [
+          { id: 'opt2', text: 'Still requires Deal Desk sign-off; I escalated urgently.', quality: 'optimal', responseText: 'Clean.' },
+          { id: 'blu2', text: 'Fine, bypass Deal Desk just this once.', quality: 'blunder', responseText: 'Audit fail.' },
+        ],
+      },
+      createdAtMin: 0,
+      dueAtMin: 40,
+      status: 'pending',
+    };
+
+    const step1 = resolveChatTriage({ ...mgr, tasks: [pushbackChat] }, pushbackChat.id, 'opt');
+    expect(step1.accepted).toBe(true);
+    const updated = step1.state.tasks[0] as ChatTask;
+    expect(updated.status).toBe('pending');
+    expect(updated.followUp?.triggered).toBe(true);
+    expect(updated.dueAtMin).toBe(58);
+
+    const step2Blunder = resolveChatTriage(
+      { ...step1.state, stats: { ...step1.state.stats, currentStreak: 3 } },
+      pushbackChat.id,
+      'blu2'
+    );
+    expect(step2Blunder.quality).toBe('blunder');
+    expect(step2Blunder.state.kpiScore).toBe(step1.state.kpiScore - 6);
+    expect(step2Blunder.state.stats.currentStreak).toBe(0);
+    expect(step2Blunder.state.stats.tasksMissed).toBe(1);
+
+    const crossChat: ChatTask = {
+      id: 'rework-cross-1',
+      app: 'chat',
+      kind: 'cross_app',
+      sender: 'Finance',
+      senderRole: 'FP&A',
+      message: 'Which team has the highest open reqs?',
+      expectedValue: 'Engineering',
+      acceptedAliases: ['Eng'],
+      staleExpectedValue: 'Marketing',
+      createdAtMin: 0,
+      dueAtMin: 50,
+      status: 'pending',
+    };
+    const staleTry = resolveChatCrossApp({ ...mgr, tasks: [crossChat] }, crossChat.id, 'Marketing');
+    expect(staleTry.accepted).toBe(false);
+    expect(staleTry.kpiDelta).toBe(-3);
+    expect(staleTry.reason?.toLowerCase()).toContain('unaudited');
+
+    const aliasTry = resolveChatCrossApp(staleTry.state, crossChat.id, 'Eng');
+    expect(aliasTry.accepted).toBe(true);
+  });
+
+  it('validates all 22 calendar templates across all 4 board densities, pentominoes, hold lock, invalid drop penalty, and overbook purge', () => {
+    expect(CALENDAR_TEMPLATES.length).toBeGreaterThanOrEqual(20);
+    expect(POLYOMINO_SHAPES.P5.length).toBe(5);
+    expect(POLYOMINO_SHAPES.U5.length).toBe(5);
+    expect(POLYOMINO_SHAPES.W5.length).toBe(5);
+
+    const expectedFixed = { intern: 6, analyst: 9, manager: 11, vp: 13 } as const;
+    for (const diff of DIFFICULTY_ORDER) {
+      expect(getInitialFixedCalendarCells(diff).length).toBe(expectedFixed[diff]);
+      const board = createInitialCalendarBoard(diff);
+      for (const tpl of CALENDAR_TEMPLATES) {
+        const probe: CalendarTask = {
+          id: `probe-${diff}-${tpl.templateId}`,
+          app: 'calendar',
+          title: tpl.title,
+          organizer: tpl.organizer,
+          shapeId: tpl.shapeId,
+          rotation: 0,
+          color: tpl.color,
+          constraintLabel: tpl.constraintLabel,
+          allowedDays: tpl.allowedDays,
+          allowedHours: tpl.allowedHours,
+          priority: tpl.priority,
+          rotationLocked: tpl.rotationLocked,
+          bufferMode: tpl.bufferMode,
+          conflictOrganizer: tpl.conflictOrganizer,
+          constraintChips: tpl.constraintChips,
+          tier: tpl.tier,
+          createdAtMin: 0,
+          dueAtMin: 60,
+          status: 'pending',
+        };
+        expect(hasAnyValidPlacement(board, probe)).toBe(true);
+      }
+    }
+
+    const analyst = createInitialSimulation('analyst', makeSeededRng(606));
+    const vipTask: CalendarTask = {
+      id: 'cal-vip-1',
+      app: 'calendar',
+      title: 'Board Sync',
+      organizer: 'CFO',
+      shapeId: 'D2',
+      rotation: 0,
+      color: 'amber',
+      constraintLabel: 'Mon only · Locked',
+      allowedDays: [0],
+      priority: 'vip',
+      rotationLocked: true,
+      createdAtMin: 0,
+      dueAtMin: 50,
+      status: 'pending',
+    };
+    const normalTask: CalendarTask = {
+      ...vipTask,
+      id: 'cal-norm-1',
+      priority: 'normal',
+      rotationLocked: false,
+      allowedDays: undefined,
+    };
+
+    const normalTask2: CalendarTask = {
+      ...normalTask,
+      id: 'cal-norm-2',
+    };
+
+    const lockedRot = rotateCalendarTask({ ...analyst, tasks: [vipTask] }, vipTask.id);
+    expect((lockedRot.state.tasks[0] as CalendarTask).rotation).toBe(0);
+
+    const vipHold = toggleHoldCalendarTask({ ...analyst, tasks: [vipTask] }, vipTask.id);
+    expect(vipHold.changed).toBe(false);
+
+    const normHold = toggleHoldCalendarTask(
+      { ...analyst, tasks: [normalTask, normalTask2] },
+      normalTask.id
+    );
+    expect(normHold.changed).toBe(true);
+    expect(normHold.state.calendarHoldLocked).toBe(true);
+    expect((normHold.state.tasks[0] as CalendarTask).dueAtMin).toBe(50);
+
+    const secondHold = toggleHoldCalendarTask(normHold.state, normalTask2.id);
+    expect(secondHold.changed).toBe(false);
+
+    const unhold = toggleHoldCalendarTask(normHold.state, normalTask.id);
+    expect(unhold.changed).toBe(true);
+    expect(unhold.heldTaskId).toBeNull();
+    const reholdWhileLocked = toggleHoldCalendarTask(unhold.state, normalTask.id);
+    expect(reholdWhileLocked.changed).toBe(false);
+
+    const oob = placeCalendarPiece(
+      { ...analyst, stats: { ...analyst.stats, currentStreak: 3 }, tasks: [vipTask] },
+      vipTask.id,
+      CALENDAR_DAYS,
+      0,
+      0
+    );
+    expect(oob.accepted).toBe(false);
+    expect(oob.kpiDelta ?? 0).toBe(0);
+    expect(oob.state.stats.currentStreak).toBe(3);
+
+    const badDay = placeCalendarPiece(
+      { ...analyst, stats: { ...analyst.stats, currentStreak: 3 }, tasks: [vipTask] },
+      vipTask.id,
+      2,
+      0,
+      0
+    );
+    expect(badDay.accepted).toBe(false);
+    expect(badDay.kpiDelta).toBe(-2.5);
+    expect(badDay.state.stats.currentStreak).toBe(0);
+  });
+
+  it('runs a multi-seed soak across all 4 difficulties and 4 modifiers with no NaN, crashes, or cap breaches', () => {
+    expect(getTaskComplexityTier('intern', 60)).toBe(1);
+    expect(getTaskComplexityTier('intern', 300)).toBe(2);
+    expect(getTaskComplexityTier('vp', 200)).toBe(3);
+
+    let seed = 700;
+    for (const diff of DIFFICULTY_ORDER) {
+      for (const mod of SHIFT_MODIFIER_ORDER) {
+        const rng = makeSeededRng(seed++);
+        let state = createInitialSimulation(diff, rng, mod);
+        if (state.onboardingStep !== 'done') {
+          state = { ...state, onboardingStep: 'done' };
+        }
+        for (let step = 0; step < 80; step += 1) {
+          const tick = tickSimulation(state, 5, rng);
+          state = tick.state;
+          expect(Number.isNaN(state.kpiScore)).toBe(false);
+          expect(Number.isNaN(state.stats.score)).toBe(false);
+          const qt = state.tools.quick_template;
+          expect(qt.runCap).not.toBeNull();
+          expect(qt.usesThisRun + qt.charges).toBeLessThanOrEqual(qt.runCap!);
+          if (state.phase !== 'active') {
+            break;
+          }
+        }
+      }
+    }
   });
 });

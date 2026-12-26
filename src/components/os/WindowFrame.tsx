@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { Minus, Square, Copy, X } from 'lucide-react';
 import { APP_REGISTRY, type AppId } from '../../domain/types';
 import { useDesktopStore } from '../../store/desktopStore';
@@ -10,8 +10,18 @@ interface WindowFrameProps {
 }
 
 const TASKBAR_HEIGHT = 48;
-const MIN_VISIBLE_X = 120;
-const MIN_VISIBLE_Y = 44;
+const EDGE_MARGIN_X = 8;
+const EDGE_MARGIN_Y = 4;
+
+function readViewportSize(): { width: number; height: number } {
+  if (typeof window === 'undefined') {
+    return { width: 1280, height: 720 };
+  }
+  return {
+    width: document.documentElement.clientWidth || window.innerWidth,
+    height: document.documentElement.clientHeight || window.innerHeight,
+  };
+}
 
 export function WindowFrame({ app, children }: WindowFrameProps) {
   const windowState = useDesktopStore((s) => s.windows[app]);
@@ -22,6 +32,13 @@ export function WindowFrame({ app, children }: WindowFrameProps) {
   const closeApp = useDesktopStore((s) => s.closeApp);
   const moveWindow = useDesktopStore((s) => s.moveWindow);
   const resizeWindow = useDesktopStore((s) => s.resizeWindow);
+  const [viewport, setViewport] = useState(readViewportSize);
+
+  useEffect(() => {
+    const onResize = () => setViewport(readViewportSize());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const dragOriginRef = useRef<{
     pointerId: number;
@@ -46,22 +63,19 @@ export function WindowFrame({ app, children }: WindowFrameProps) {
   const meta = APP_REGISTRY[app];
   const isFocused = focusedApp === app;
 
-  const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
-  const viewportH = typeof window !== 'undefined' ? window.innerHeight : 720;
+  const viewportW = viewport.width;
+  const viewportH = viewport.height;
+  const usableH = Math.max(280, viewportH - TASKBAR_HEIGHT);
 
-  const clampedWidth = Math.min(windowState.width, Math.max(360, viewportW - 16));
+  const clampedWidth = Math.min(windowState.width, Math.max(360, viewportW - EDGE_MARGIN_X * 2));
   const clampedHeight = Math.min(
     windowState.height,
-    Math.max(280, viewportH - TASKBAR_HEIGHT - 16)
+    Math.max(280, usableH - EDGE_MARGIN_Y * 2)
   );
-  const clampedX = Math.max(
-    -clampedWidth + MIN_VISIBLE_X,
-    Math.min(windowState.x, Math.max(0, viewportW - MIN_VISIBLE_X))
-  );
-  const clampedY = Math.max(
-    0,
-    Math.min(windowState.y, Math.max(0, viewportH - TASKBAR_HEIGHT - MIN_VISIBLE_Y))
-  );
+  const maxX = Math.max(EDGE_MARGIN_X, viewportW - clampedWidth - EDGE_MARGIN_X);
+  const maxY = Math.max(EDGE_MARGIN_Y, usableH - clampedHeight - EDGE_MARGIN_Y);
+  const clampedX = Math.max(EDGE_MARGIN_X, Math.min(windowState.x, maxX));
+  const clampedY = Math.max(EDGE_MARGIN_Y, Math.min(windowState.y, maxY));
 
   const handleWindowPointerDown = () => {
     if (!isFocused) {
@@ -95,14 +109,12 @@ export function WindowFrame({ app, children }: WindowFrameProps) {
     }
     const dx = e.clientX - drag.startClientX;
     const dy = e.clientY - drag.startClientY;
-    const nextX = Math.max(
-      -clampedWidth + MIN_VISIBLE_X,
-      Math.min(drag.originX + dx, Math.max(0, window.innerWidth - MIN_VISIBLE_X))
-    );
-    const nextY = Math.max(
-      0,
-      Math.min(drag.originY + dy, Math.max(0, window.innerHeight - TASKBAR_HEIGHT - MIN_VISIBLE_Y))
-    );
+    const live = readViewportSize();
+    const liveUsableH = Math.max(280, live.height - TASKBAR_HEIGHT);
+    const nextMaxX = Math.max(EDGE_MARGIN_X, live.width - clampedWidth - EDGE_MARGIN_X);
+    const nextMaxY = Math.max(EDGE_MARGIN_Y, liveUsableH - clampedHeight - EDGE_MARGIN_Y);
+    const nextX = Math.max(EDGE_MARGIN_X, Math.min(drag.originX + dx, nextMaxX));
+    const nextY = Math.max(EDGE_MARGIN_Y, Math.min(drag.originY + dy, nextMaxY));
     moveWindow(app, nextX, nextY);
   };
 

@@ -1,22 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calculator,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
   Copy,
   FileSpreadsheet,
   Flag,
+  FunctionSquare,
   Table,
 } from 'lucide-react';
-import type { SheetAuditKind, SheetDefect, SheetTask } from '../../domain/types';
+import type { SheetDefect, SheetTask } from '../../domain/types';
 import { formatShiftTime } from '../../engine/simulation';
+import { useDesktopStore } from '../../store/desktopStore';
 import { useGameStore } from '../../store/gameStore';
 
 interface CellCoord {
   rowIndex: number;
   colKey: string;
+}
+
+interface AuditFeedback {
+  tone: 'error' | 'success';
+  message: string;
+  kpiDelta?: number;
 }
 
 function colIndexToLetter(index: number): string {
@@ -43,37 +52,70 @@ function countRemainingDefects(sheet: SheetTask): number {
   return remaining;
 }
 
-const AUDIT_KIND_BADGE: Record<
-  SheetAuditKind,
-  { label: string; className: string }
-> = {
-  value_fix: {
-    label: 'Value Fix',
-    className: 'bg-[#FFF4CE] text-[#7A4F01] border-[#F2D398]',
-  },
-  formula_pick: {
-    label: 'Formula Pick',
-    className: 'bg-[#E6F4EA] text-[#0B5A2E] border-[#B7DFC2]',
-  },
-  flag_anomaly: {
-    label: 'Anomaly Flag',
-    className: 'bg-[#FDE7E9] text-[#A4262C] border-[#F1C1C9]',
-  },
-};
+function isExcelErrorValue(val: string | number | undefined): boolean {
+  if (typeof val !== 'string') {
+    return false;
+  }
+  return /^#(REF|NAME|VALUE|DIV\/0|N\/A)[!?]?$/i.test(val.trim());
+}
+
+function getCellFormulaBarValue(sheet: SheetTask, coord: CellCoord): string {
+  const defect = findDefectAt(sheet, coord.rowIndex, coord.colKey);
+  if (defect && !defect.fixed && defect.brokenFormulaDisplay) {
+    return defect.brokenFormulaDisplay;
+  }
+  if (defect && defect.fixed && defect.auditKind === 'formula_pick') {
+    return String(defect.expectedValue);
+  }
+  const formulaKey = `${coord.rowIndex}:${coord.colKey}`;
+  const storedFormula = sheet.cellFormulas?.[formulaKey];
+  if (storedFormula) {
+    return storedFormula;
+  }
+  const raw = sheet.rows[coord.rowIndex]?.[coord.colKey];
+  return raw !== undefined ? String(raw) : '';
+}
+
+function buildFallbackFormulaChoices(sheet: SheetTask, coord: CellCoord): string[] {
+  const colIdx = Math.max(0, sheet.columns.findIndex((c) => c.key === coord.colKey));
+  const letter = colIndexToLetter(colIdx);
+  const dataEndRow = Math.max(1, sheet.rows.length - 1);
+  if (coord.rowIndex >= sheet.rows.length - 1) {
+    const prevLetter = colIndexToLetter(Math.max(1, colIdx - 1));
+    return [
+      `=SUM(${letter}1:${letter}${dataEndRow})`,
+      `=AVERAGE(${letter}1:${letter}${dataEndRow})`,
+      `=MAX(${letter}1:${letter}${dataEndRow})`,
+      `=SUM(${prevLetter}1:${prevLetter}${dataEndRow})`,
+    ];
+  }
+  const rowNum = coord.rowIndex + 1;
+  const endCol = colIndexToLetter(Math.max(1, sheet.columns.length - 2));
+  return [
+    `=SUM(B${rowNum}:${endCol}${rowNum})`,
+    `=AVERAGE(B${rowNum}:${endCol}${rowNum})`,
+    `=MAX(B${rowNum}:${endCol}${rowNum})`,
+    `=COUNT(B${rowNum}:${endCol}${rowNum})`,
+  ];
+}
 
 export function SheetsApp() {
   const sim = useGameStore((s) => s.sim);
   const submitSheetCell = useGameStore((s) => s.submitSheetCell);
   const submitSheetAnomalyFlag = useGameStore((s) => s.submitSheetAnomalyFlag);
+  const focusedApp = useDesktopStore((s) => s.focusedApp);
 
   const [selectedSheetId, setSelectedSheetId] = useState<string | null>(null);
   const [selectedCell, setSelectedCell] = useState<CellCoord | null>(null);
   const [editingCell, setEditingCell] = useState<CellCoord | null>(null);
   const [draftValue, setDraftValue] = useState('');
-  const [cellError, setCellError] = useState<string | null>(null);
+  const [showFormulaPicker, setShowFormulaPicker] = useState(false);
+  const [feedback, setFeedback] = useState<AuditFeedback | null>(null);
+  const [copiedCell, setCopiedCell] = useState(false);
   const [copiedRef, setCopiedRef] = useState(false);
 
   const inlineInputRef = useRef<HTMLInputElement | null>(null);
+  const fxInputRef = useRef<HTMLInputElement | null>(null);
 
   const allSheets = useMemo(() => {
     const sheets = sim.tasks.filter((t): t is SheetTask => t.app === 'sheets');
@@ -107,24 +149,30 @@ export function SheetsApp() {
 
   useEffect(() => {
     setEditingCell(null);
-    setCellError(null);
+    setShowFormulaPicker(false);
+    setFeedback(null);
+    setCopiedCell(false);
     setCopiedRef(false);
     if (!activeSheet) {
       setSelectedCell(null);
       setDraftValue('');
       return;
     }
-    const firstDefect = activeSheet.defects.find((d) => !d.fixed);
-    if (firstDefect) {
-      const coord = { rowIndex: firstDefect.rowIndex, colKey: firstDefect.colKey };
-      setSelectedCell(coord);
-      const raw = activeSheet.rows[firstDefect.rowIndex]?.[firstDefect.colKey];
-      setDraftValue(raw !== undefined ? String(raw) : '');
-    } else if (activeSheet.columns[0]) {
+
+    if (activeSheet.guided) {
+      const firstDefect = activeSheet.defects.find((d) => !d.fixed);
+      if (firstDefect) {
+        const coord = { rowIndex: firstDefect.rowIndex, colKey: firstDefect.colKey };
+        setSelectedCell(coord);
+        setDraftValue(getCellFormulaBarValue(activeSheet, coord));
+        return;
+      }
+    }
+
+    if (activeSheet.columns[0]) {
       const coord = { rowIndex: 0, colKey: activeSheet.columns[0].key };
       setSelectedCell(coord);
-      const raw = activeSheet.rows[0]?.[activeSheet.columns[0].key];
-      setDraftValue(raw !== undefined ? String(raw) : '');
+      setDraftValue(getCellFormulaBarValue(activeSheet, coord));
     }
   }, [activeSheetId]);
 
@@ -135,115 +183,175 @@ export function SheetsApp() {
     }
   }, [editingCell]);
 
-  const selectCell = (rowIndex: number, colKey: string, openEditorIfDefect: boolean) => {
+  const isGuided = Boolean(activeSheet?.guided);
+
+  const selectCell = (rowIndex: number, colKey: string, openInlineEditor: boolean) => {
     if (!activeSheet) {
       return;
     }
     const coord = { rowIndex, colKey };
     setSelectedCell(coord);
-    setCellError(null);
-
-    const cellValue = activeSheet.rows[rowIndex]?.[colKey];
-    const stringVal = cellValue !== undefined ? String(cellValue) : '';
-    setDraftValue(stringVal);
+    setFeedback(null);
+    setShowFormulaPicker(false);
+    setCopiedCell(false);
+    setDraftValue(getCellFormulaBarValue(activeSheet, coord));
 
     const defect = findDefectAt(activeSheet, rowIndex, colKey);
-    if (
-      openEditorIfDefect &&
-      activeSheet.status === 'pending' &&
-      defect &&
-      !defect.fixed &&
-      defect.auditKind !== 'flag_anomaly'
-    ) {
+    const alreadyFixed = Boolean(defect?.fixed);
+    if (openInlineEditor && activeSheet.status === 'pending' && !alreadyFixed) {
       setEditingCell(coord);
     } else {
       setEditingCell(null);
     }
   };
 
-  const advanceAfterResolution = (
-    updatedTasks: SheetTask['id'],
-    resultStateTasks: typeof sim.tasks,
-    coord: CellCoord
-  ) => {
-    setCellError(null);
-    const updatedSheet = resultStateTasks.find(
-      (t): t is SheetTask => t.app === 'sheets' && t.id === updatedTasks
-    );
-    const nextDefect = updatedSheet?.defects.find((d) => !d.fixed);
-    if (nextDefect && updatedSheet) {
-      const nextCoord = { rowIndex: nextDefect.rowIndex, colKey: nextDefect.colKey };
-      const nextVal = updatedSheet.rows[nextDefect.rowIndex]?.[nextDefect.colKey];
-      setSelectedCell(nextCoord);
-      setDraftValue(nextVal !== undefined ? String(nextVal) : '');
-      setEditingCell(nextDefect.auditKind === 'flag_anomaly' ? null : nextCoord);
-      return;
-    }
+  const advanceAfterResolution = useCallback(
+    (sheetId: string, resultStateTasks: typeof sim.tasks, coord: CellCoord, completed: boolean) => {
+      setEditingCell(null);
+      setShowFormulaPicker(false);
+      const updatedSheet = resultStateTasks.find(
+        (t): t is SheetTask => t.app === 'sheets' && t.id === sheetId
+      );
 
-    setEditingCell(null);
-    const nextPending = resultStateTasks
-      .filter((t): t is SheetTask => t.app === 'sheets' && t.status === 'pending')
-      .sort((a, b) => a.dueAtMin - b.dueAtMin)[0];
-    if (nextPending) {
-      setSelectedSheetId(nextPending.id);
-    } else if (updatedSheet) {
-      const updatedVal = updatedSheet.rows[coord.rowIndex]?.[coord.colKey];
-      setDraftValue(updatedVal !== undefined ? String(updatedVal) : '');
-    }
-  };
+      if (completed) {
+        const cleanBonus = updatedSheet && updatedSheet.auditErrors === 0;
+        setFeedback({
+          tone: 'success',
+          message: cleanBonus
+            ? 'Workbook reconciled with 0 errors (+40 pts, +1 KPI Clean-Sheet Bonus).'
+            : 'Workbook audit complete.',
+        });
+        const nextPending = resultStateTasks
+          .filter((t): t is SheetTask => t.app === 'sheets' && t.status === 'pending')
+          .sort((a, b) => a.dueAtMin - b.dueAtMin)[0];
+        if (nextPending) {
+          setSelectedSheetId(nextPending.id);
+        } else if (updatedSheet) {
+          setDraftValue(getCellFormulaBarValue(updatedSheet, coord));
+        }
+        return;
+      }
 
-  const handleSubmitDefectValue = (coord: CellCoord, rawValue: string) => {
+      setFeedback({
+        tone: 'success',
+        message: 'Cell reconciled. Continue auditing remaining issues.',
+      });
+
+      if (updatedSheet?.guided) {
+        const nextDefect = updatedSheet.defects.find((d) => !d.fixed);
+        if (nextDefect) {
+          const nextCoord = { rowIndex: nextDefect.rowIndex, colKey: nextDefect.colKey };
+          setSelectedCell(nextCoord);
+          setDraftValue(getCellFormulaBarValue(updatedSheet, nextCoord));
+          return;
+        }
+      }
+
+      if (updatedSheet) {
+        setDraftValue(getCellFormulaBarValue(updatedSheet, coord));
+      }
+    },
+    []
+  );
+
+  const handleSubmitCellValue = (coord: CellCoord, rawValue: string) => {
     if (!activeSheet || activeSheet.status !== 'pending') {
       return;
     }
-    const result = submitSheetCell(activeSheet.id, coord.rowIndex, coord.colKey, rawValue);
+    const trimmed = rawValue.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    const result = submitSheetCell(activeSheet.id, coord.rowIndex, coord.colKey, trimmed);
     if (!result.accepted) {
-      setCellError('#VALUE! Double-check formula hint');
-      if (inlineInputRef.current) {
+      setFeedback({
+        tone: 'error',
+        message: result.reason ?? '#AUDIT_ERR! Submitted fix does not reconcile this cell.',
+        kpiDelta: result.kpiDelta,
+      });
+      if (editingCell && inlineInputRef.current) {
         inlineInputRef.current.focus();
         inlineInputRef.current.select();
+      } else if (fxInputRef.current) {
+        fxInputRef.current.focus();
+        fxInputRef.current.select();
       }
       return;
     }
 
-    advanceAfterResolution(activeSheet.id, result.state.tasks, coord);
+    advanceAfterResolution(activeSheet.id, result.state.tasks, coord, result.completed);
   };
 
-  const handleFlagAnomaly = (coord: CellCoord) => {
-    if (!activeSheet || activeSheet.status !== 'pending') {
-      return;
-    }
-    const result = submitSheetAnomalyFlag(activeSheet.id, coord.rowIndex, coord.colKey);
-    if (!result.accepted) {
-      setCellError('Cell is not an active anomaly.');
-      return;
-    }
-    advanceAfterResolution(activeSheet.id, result.state.tasks, coord);
-  };
+  const handleFlagSelectedRow = useCallback(
+    (coord: CellCoord | null) => {
+      if (!activeSheet || activeSheet.status !== 'pending' || !coord) {
+        return;
+      }
+      const result = submitSheetAnomalyFlag(activeSheet.id, coord.rowIndex, coord.colKey);
+      if (!result.accepted) {
+        setFeedback({
+          tone: 'error',
+          message:
+            result.reason ??
+            'Row is policy-compliant — false anomaly flag.',
+          kpiDelta: result.kpiDelta,
+        });
+        return;
+      }
+      advanceAfterResolution(activeSheet.id, result.state.tasks, coord, result.completed);
+    },
+    [activeSheet, submitSheetAnomalyFlag, advanceAfterResolution]
+  );
+
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (focusedApp !== 'sheets' || !activeSheet || activeSheet.status !== 'pending' || !selectedCell) {
+        return;
+      }
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        handleFlagSelectedRow(selectedCell);
+      }
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [focusedApp, activeSheet, selectedCell, handleFlagSelectedRow]);
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, coord: CellCoord) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      handleSubmitDefectValue(coord, draftValue);
+      handleSubmitCellValue(coord, draftValue);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       setEditingCell(null);
-      setCellError(null);
+      setFeedback(null);
       if (activeSheet) {
-        const original = activeSheet.rows[coord.rowIndex]?.[coord.colKey];
-        setDraftValue(original !== undefined ? String(original) : '');
+        setDraftValue(getCellFormulaBarValue(activeSheet, coord));
       }
     }
   };
 
-  const handleCopyReference = (value: string) => {
+  const handleCopyText = (value: string, kind: 'cell' | 'ref') => {
     try {
       void navigator.clipboard?.writeText(value);
     } catch {
       return;
     }
-    setCopiedRef(true);
-    window.setTimeout(() => setCopiedRef(false), 1800);
+    if (kind === 'cell') {
+      setCopiedCell(true);
+      window.setTimeout(() => setCopiedCell(false), 1600);
+    } else {
+      setCopiedRef(true);
+      window.setTimeout(() => setCopiedRef(false), 1800);
+    }
   };
 
   const activeDefect =
@@ -251,13 +359,33 @@ export function SheetsApp() {
       ? findDefectAt(activeSheet, selectedCell.rowIndex, selectedCell.colKey)
       : undefined;
 
-  const isSelectedDefectOpen =
-    activeSheet?.status === 'pending' && Boolean(activeDefect && !activeDefect.fixed);
+  const isSelectedAlreadyFixed = Boolean(activeDefect?.fixed);
 
   const selectedRefLabel =
     activeSheet && selectedCell ? getCellRef(activeSheet, selectedCell) : 'A1';
 
+  const selectedDisplayValue =
+    activeSheet && selectedCell
+      ? String(activeSheet.rows[selectedCell.rowIndex]?.[selectedCell.colKey] ?? '')
+      : '';
+
   const remainingDefects = activeSheet ? countRemainingDefects(activeSheet) : 0;
+
+  const activeFormulaChoices = useMemo(() => {
+    if (!activeSheet || !selectedCell || activeSheet.status !== 'pending' || isSelectedAlreadyFixed) {
+      return [];
+    }
+    if (
+      activeDefect &&
+      !activeDefect.fixed &&
+      activeDefect.auditKind === 'formula_pick' &&
+      activeDefect.formulaChoices &&
+      activeDefect.formulaChoices.length > 0
+    ) {
+      return activeDefect.formulaChoices;
+    }
+    return buildFallbackFormulaChoices(activeSheet, selectedCell);
+  }, [activeSheet, selectedCell, activeDefect, isSelectedAlreadyFixed]);
 
   const refKeyBlockedByUnfixedDefect = useMemo(() => {
     if (!activeSheet || !activeSheet.referenceKey) {
@@ -270,6 +398,9 @@ export function SheetsApp() {
           activeSheet.referenceKey?.cellRef
     );
   }, [activeSheet]);
+
+  const canModifySelected =
+    Boolean(activeSheet && selectedCell && activeSheet.status === 'pending' && !isSelectedAlreadyFixed);
 
   return (
     <div className="flex h-full flex-col bg-white text-[#201F1E] select-none font-sans text-[13px]">
@@ -294,15 +425,54 @@ export function SheetsApp() {
       </div>
 
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#E1DFDD] bg-[#F3F2F1] px-3 text-[12px]">
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
           <span className="font-semibold text-[#107C41] border-b-2 border-[#107C41] py-1.5">
-            Home
+            Audit
           </span>
-          <span className="text-[#605E5C]">Formulas</span>
-          <span className="text-[#605E5C]">Audit</span>
+          {activeSheet && activeSheet.status === 'pending' && selectedCell && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={!canModifySelected}
+                onClick={() => setShowFormulaPicker((prev) => !prev)}
+                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                  showFormulaPicker
+                    ? 'border-[#107C41] bg-[#107C41] text-white'
+                    : 'border-[#C8C6C4] bg-white text-[#201F1E] hover:border-[#107C41] hover:text-[#107C41]'
+                }`}
+              >
+                <FunctionSquare className="h-3 w-3" />
+                <span>Fix Formula</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canModifySelected}
+                onClick={() => handleFlagSelectedRow(selectedCell)}
+                title="Flag selected row as a policy or duplicate anomaly (Shortcut: F)"
+                className="inline-flex items-center gap-1 rounded border border-[#D2D0CE] bg-white px-2 py-0.5 text-[11px] font-medium text-[#A4262C] transition-colors hover:border-[#A4262C] hover:bg-[#FDF2F3] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Flag className="h-3 w-3" />
+                <span>Flag Row (F)</span>
+              </button>
+            </div>
+          )}
         </div>
+
         {activeSheet && (
           <div className="flex items-center gap-2 text-[11px] tabular-nums">
+            {activeSheet.status === 'pending' && (
+              <span
+                className={`rounded px-1.5 py-0.5 font-medium ${
+                  activeSheet.auditErrors === 0
+                    ? 'bg-[#E6F4EA] text-[#107C41]'
+                    : 'bg-[#FDE7E9] text-[#A4262C]'
+                }`}
+              >
+                {activeSheet.auditErrors === 0
+                  ? 'Clean Audit Bonus'
+                  : `${activeSheet.auditErrors} ${activeSheet.auditErrors === 1 ? 'error' : 'errors'}`}
+              </span>
+            )}
             {activeSheet.status === 'completed' ? (
               <span className="inline-flex items-center gap-1 rounded bg-[#DFF6DD] px-2 py-0.5 font-medium text-[#107C41]">
                 <CheckCircle2 className="h-3 w-3" />
@@ -315,127 +485,125 @@ export function SheetsApp() {
             ) : (
               <span className="inline-flex items-center gap-1 rounded bg-[#FFF4CE] px-2 py-0.5 font-medium text-[#8A5A00]">
                 <AlertTriangle className="h-3 w-3" />
-                {remainingDefects} {remainingDefects === 1 ? 'issue' : 'issues'} to fix
+                {remainingDefects} {remainingDefects === 1 ? 'issue' : 'issues'} remaining
               </span>
             )}
           </div>
         )}
       </div>
 
-      <div className="flex h-8 shrink-0 items-center border-b border-[#E1DFDD] bg-white px-2 text-[12px]">
-        <div className="flex h-6 w-14 shrink-0 items-center justify-center rounded-xs border border-[#D2D0CE] bg-[#FAF9F8] font-mono text-[11px] font-semibold text-[#323130] tabular-nums">
+      <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-[#E1DFDD] bg-white px-2 text-[12px]">
+        <div className="flex h-6 w-12 shrink-0 items-center justify-center rounded-xs border border-[#D2D0CE] bg-[#FAF9F8] font-mono text-[11px] font-semibold text-[#323130] tabular-nums">
           {selectedRefLabel}
         </div>
-        <div className="mx-2 flex items-center text-[12px] font-serif italic font-semibold text-[#605E5C]">
+        <div className="mx-0.5 flex items-center text-[12px] font-serif italic font-semibold text-[#605E5C]">
           fx
         </div>
-        {activeSheet &&
-        selectedCell &&
-        isSelectedDefectOpen &&
-        activeDefect?.auditKind !== 'flag_anomaly' ? (
+        {canModifySelected && selectedCell ? (
           <input
+            ref={fxInputRef}
             type="text"
             value={draftValue}
             onChange={(e) => {
-              setDraftValue(e.target.value);
-              setCellError(null);
+              const nextVal = e.target.value;
+              setDraftValue(nextVal);
+              setFeedback(null);
+              if (nextVal.startsWith('=') && !showFormulaPicker) {
+                setShowFormulaPicker(true);
+              }
             }}
             onKeyDown={(e) => handleInputKeyDown(e, selectedCell)}
-            placeholder={
-              activeDefect?.auditKind === 'formula_pick'
-                ? 'Pick a formula below or type and press Enter'
-                : 'Enter corrected value and press Enter'
-            }
-            className="h-6 flex-1 rounded-xs border border-[#107C41]/50 bg-white px-2 font-mono text-[12px] text-[#201F1E] outline-none focus:border-[#107C41] tabular-nums"
+            placeholder="Edit value or formula and press Enter"
+            className="h-6 flex-1 rounded-xs border border-[#107C41]/45 bg-white px-2 font-mono text-[12px] text-[#201F1E] outline-none focus:border-[#107C41] tabular-nums"
           />
         ) : (
           <div className="flex h-6 flex-1 items-center truncate rounded-xs border border-[#EDEBE9] bg-[#FAF9F8] px-2 font-mono text-[12px] text-[#323130] tabular-nums">
-            {activeDefect && activeDefect.fixed
-              ? `${String(activeSheet?.rows[selectedCell!.rowIndex]?.[selectedCell!.colKey] ?? '')}  (${activeDefect.formulaHint})`
-              : draftValue}
+            {draftValue}
           </div>
+        )}
+        {selectedCell && selectedDisplayValue.length > 0 && (
+          <button
+            type="button"
+            onClick={() => handleCopyText(selectedDisplayValue, 'cell')}
+            title={`Copy ${selectedRefLabel} value (${selectedDisplayValue})`}
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-xs border border-[#D2D0CE] bg-[#FAF9F8] px-2 text-[11px] font-medium text-[#323130] transition-colors hover:border-[#107C41] hover:bg-[#E6F4EA] hover:text-[#107C41]"
+          >
+            {copiedCell ? (
+              <>
+                <Check className="h-3 w-3 text-[#107C41]" />
+                <span className="text-[#107C41]">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3 text-[#605E5C]" />
+                <span>Copy Cell</span>
+              </>
+            )}
+          </button>
         )}
       </div>
 
-      {isSelectedDefectOpen && activeDefect && selectedCell && (
-        <div
-          className={`flex shrink-0 flex-col gap-1.5 border-b px-3 py-2 text-[12px] ${
-            activeDefect.auditKind === 'flag_anomaly'
-              ? 'border-[#F1C1C9] bg-[#FDF2F3]'
-              : 'border-[#F2D398] bg-[#FFF8E6]'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-2">
-              <span
-                className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                  AUDIT_KIND_BADGE[activeDefect.auditKind].className
-                }`}
-              >
-                {AUDIT_KIND_BADGE[activeDefect.auditKind].label}
-              </span>
-              {activeDefect.auditKind === 'flag_anomaly' ? (
-                <Flag className="h-3.5 w-3.5 shrink-0 text-[#A4262C]" />
-              ) : (
-                <Calculator className="h-3.5 w-3.5 shrink-0 text-[#8A5A00]" />
-              )}
-              <span
-                className={`font-semibold ${
-                  activeDefect.auditKind === 'flag_anomaly'
-                    ? 'text-[#A4262C]'
-                    : 'text-[#7A4F01]'
-                }`}
-              >
-                {activeDefect.issueLabel}:
-              </span>
-              <span className="truncate font-mono text-[11.5px] text-[#323130]">
-                {activeDefect.formulaHint}
-              </span>
+      {activeSheet && activeSheet.status === 'pending' && (
+        <div className="flex shrink-0 flex-col gap-1.5 border-b border-[#E1DFDD] bg-[#FAF9F8] px-3 py-2 text-[12px]">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-start gap-2">
+              <ClipboardCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#107C41]" />
+              <div className="min-w-0 leading-snug text-[#323130]">
+                <span className="font-semibold text-[#201F1E]">Audit Brief: </span>
+                <span>{activeSheet.auditBrief}</span>
+              </div>
             </div>
-
-            {cellError ? (
-              <span className="shrink-0 rounded bg-[#FDE7E9] px-2 py-0.5 text-[11px] font-semibold text-[#A4262C]">
-                {cellError}
-              </span>
-            ) : activeDefect.auditKind === 'flag_anomaly' ? (
-              <button
-                type="button"
-                onClick={() => handleFlagAnomaly(selectedCell)}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded bg-[#A4262C] px-2.5 py-1 text-[11.5px] font-semibold text-white shadow-2xs transition-colors hover:bg-[#8A1F24]"
-              >
-                <Flag className="h-3.5 w-3.5" />
-                <span>Flag &amp; Remove Anomaly</span>
-              </button>
-            ) : activeDefect.auditKind === 'formula_pick' ? (
-              <span className="shrink-0 text-[11px] text-[#605E5C]">
-                Select formula pill or type in fx bar
-              </span>
-            ) : (
-              <span className="shrink-0 text-[11px] text-[#605E5C]">
-                Click cell or edit above · Enter to apply
+            {!isGuided && (
+              <span className="shrink-0 text-[10.5px] text-[#605E5C]">
+                Wrong edits/flags incur KPI penalty
               </span>
             )}
           </div>
 
-          {activeDefect.auditKind === 'formula_pick' &&
-            activeDefect.formulaChoices &&
-            activeDefect.formulaChoices.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                <span className="text-[11px] font-medium text-[#605E5C]">
-                  Formula AutoComplete:
-                </span>
-                {activeDefect.formulaChoices.map((choice) => (
-                  <button
-                    key={choice}
-                    type="button"
-                    onClick={() => handleSubmitDefectValue(selectedCell, choice)}
-                    className="rounded border border-[#107C41]/45 bg-white px-2.5 py-0.5 font-mono text-[11.5px] font-semibold text-[#107C41] shadow-2xs transition-colors hover:border-[#107C41] hover:bg-[#107C41] hover:text-white"
-                  >
-                    {choice}
-                  </button>
-                ))}
-              </div>
-            )}
+          {isGuided && activeDefect && !activeDefect.fixed && (
+            <div className="flex items-center gap-2 rounded border border-[#F2D398] bg-[#FFF8E6] px-2.5 py-1 text-[11.5px] text-[#7A4F01]">
+              <Calculator className="h-3.5 w-3.5 shrink-0 text-[#8A5A00]" />
+              <span className="font-semibold">{activeDefect.issueLabel}:</span>
+              <span className="font-mono text-[#323130]">{activeDefect.formulaHint}</span>
+            </div>
+          )}
+
+          {showFormulaPicker && canModifySelected && selectedCell && activeFormulaChoices.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 rounded border border-[#B7DFC2] bg-[#F2FBF4] px-2.5 py-1.5">
+              <span className="text-[11px] font-semibold text-[#0B5A2E]">
+                Formula Picker ({selectedRefLabel}):
+              </span>
+              {activeFormulaChoices.map((choice) => (
+                <button
+                  key={choice}
+                  type="button"
+                  onClick={() => handleSubmitCellValue(selectedCell, choice)}
+                  className="rounded border border-[#107C41]/45 bg-white px-2 py-0.5 font-mono text-[11.5px] font-semibold text-[#107C41] shadow-2xs transition-colors hover:border-[#107C41] hover:bg-[#107C41] hover:text-white"
+                >
+                  {choice}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {feedback && (
+            <div
+              className={`flex items-center justify-between gap-2 rounded px-2.5 py-1 text-[11.5px] font-medium ${
+                feedback.tone === 'error'
+                  ? 'border border-[#F1C1C9] bg-[#FDE7E9] text-[#A4262C]'
+                  : 'border border-[#B7DFC2] bg-[#DFF6DD] text-[#107C41]'
+              }`}
+            >
+              <span>{feedback.message}</span>
+              {feedback.tone === 'error' &&
+                typeof feedback.kpiDelta === 'number' &&
+                feedback.kpiDelta < 0 && (
+                  <span className="shrink-0 rounded bg-[#A4262C] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-white tabular-nums">
+                    {feedback.kpiDelta} KPI
+                  </span>
+                )}
+            </div>
+          )}
         </div>
       )}
 
@@ -506,7 +674,7 @@ export function SheetsApp() {
               )}
             </div>
 
-            {activeSheet.referenceKey && (
+            {isGuided && activeSheet.referenceKey && (
               <div className="flex items-center justify-between gap-3 rounded border border-[#D2D0CE] bg-white px-3 py-2 text-[12px] shadow-2xs">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="rounded bg-[#E6F4EA] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[#107C41]">
@@ -528,7 +696,7 @@ export function SheetsApp() {
                 {!refKeyBlockedByUnfixedDefect && (
                   <button
                     type="button"
-                    onClick={() => handleCopyReference(activeSheet.referenceKey!.value)}
+                    onClick={() => handleCopyText(activeSheet.referenceKey!.value, 'ref')}
                     className="inline-flex shrink-0 items-center gap-1 rounded border border-[#C8C6C4] bg-[#FAF9F8] px-2 py-1 text-[11px] font-medium text-[#201F1E] transition-colors hover:border-[#107C41] hover:bg-[#E6F4EA]"
                   >
                     {copiedRef ? (
@@ -579,22 +747,29 @@ export function SheetsApp() {
                 </thead>
                 <tbody>
                   {activeSheet.rows.map((row, rowIndex) => {
-                    const isTotalRow = rowIndex === activeSheet.rows.length - 1;
+                    const isSummaryRow = rowIndex === activeSheet.rows.length - 1;
+                    const isRowSelected = selectedCell?.rowIndex === rowIndex;
                     return (
                       <tr
                         key={rowIndex}
-                        className={isTotalRow ? 'bg-[#FAF9F8] font-semibold' : 'bg-white'}
+                        className={isSummaryRow ? 'bg-[#FAF9F8] font-semibold' : 'bg-white'}
                       >
-                        <td className="w-10 border-r border-b border-[#E1DFDD] bg-[#F3F2F1] py-2 text-center text-[11px] text-[#605E5C] tabular-nums">
+                        <td
+                          className={`w-10 border-r border-b border-[#E1DFDD] py-2 text-center text-[11px] tabular-nums ${
+                            isRowSelected
+                              ? 'bg-[#E6F4EA] font-semibold text-[#107C41]'
+                              : 'bg-[#F3F2F1] text-[#605E5C]'
+                          }`}
+                        >
                           {rowIndex + 1}
                         </td>
                         {activeSheet.columns.map((col) => {
                           const cellVal = row[col.key];
                           const defect = findDefectAt(activeSheet, rowIndex, col.key);
-                          const isUnfixedDefect =
-                            activeSheet.status === 'pending' && Boolean(defect && !defect.fixed);
-                          const isAnomalyDefect =
-                            isUnfixedDefect && defect?.auditKind === 'flag_anomaly';
+                          const isGuidedUnfixed =
+                            isGuided &&
+                            activeSheet.status === 'pending' &&
+                            Boolean(defect && !defect.fixed);
                           const isFixedDefect = Boolean(defect && defect.fixed);
                           const isSelected =
                             selectedCell?.rowIndex === rowIndex &&
@@ -603,46 +778,29 @@ export function SheetsApp() {
                             editingCell?.rowIndex === rowIndex &&
                             editingCell?.colKey === col.key;
                           const isRightAligned = col.align === 'right';
+                          const isErrorToken = isExcelErrorValue(cellVal);
 
                           return (
                             <td
                               key={col.key}
-                              onClick={(e) => {
-                                if (
-                                  e.target instanceof HTMLElement &&
-                                  e.target.closest('button')
-                                ) {
-                                  return;
-                                }
-                                selectCell(rowIndex, col.key, true);
-                              }}
+                              onClick={() => selectCell(rowIndex, col.key, false)}
+                              onDoubleClick={() => selectCell(rowIndex, col.key, true)}
                               className={`relative border-r border-b border-[#E1DFDD] px-3 py-2 last:border-r-0 cursor-cell transition-colors ${
                                 isRightAligned ? 'text-right tabular-nums' : 'text-left'
                               } ${
-                                isAnomalyDefect
-                                  ? 'bg-[#FDE7E9]/75 hover:bg-[#FBD5D9]/85'
-                                  : isUnfixedDefect
-                                    ? 'bg-[#FFF8E6] hover:bg-[#FFF1CC]'
-                                    : isFixedDefect
-                                      ? 'bg-[#DFF6DD]/50'
-                                      : ''
+                                isGuidedUnfixed
+                                  ? 'bg-[#FFF8E6] hover:bg-[#FFF1CC]'
+                                  : isFixedDefect
+                                    ? 'bg-[#DFF6DD]/55'
+                                    : 'hover:bg-[#F3F2F1]/60'
                               } ${
-                                isSelected
-                                  ? isAnomalyDefect
-                                    ? 'outline-2 -outline-offset-2 outline-[#A4262C]'
-                                    : 'outline-2 -outline-offset-2 outline-[#107C41]'
-                                  : ''
+                                isSelected ? 'outline-2 -outline-offset-2 outline-[#107C41]' : ''
                               }`}
                             >
-                              {isUnfixedDefect && (
+                              {isGuidedUnfixed && (
                                 <span
                                   aria-hidden="true"
-                                  title={defect?.issueLabel}
-                                  className={`pointer-events-none absolute top-0 left-0 h-0 w-0 border-t-[8px] border-r-[8px] border-r-transparent ${
-                                    isAnomalyDefect
-                                      ? 'border-t-[#A4262C]'
-                                      : 'border-t-[#D83B01]'
-                                  }`}
+                                  className="pointer-events-none absolute top-0 left-0 h-0 w-0 border-t-[8px] border-r-[8px] border-t-[#D83B01] border-r-transparent"
                                 />
                               )}
                               {isFixedDefect && (
@@ -658,8 +816,12 @@ export function SheetsApp() {
                                   type="text"
                                   value={draftValue}
                                   onChange={(e) => {
-                                    setDraftValue(e.target.value);
-                                    setCellError(null);
+                                    const nextVal = e.target.value;
+                                    setDraftValue(nextVal);
+                                    setFeedback(null);
+                                    if (nextVal.startsWith('=') && !showFormulaPicker) {
+                                      setShowFormulaPicker(true);
+                                    }
                                   }}
                                   onKeyDown={(e) =>
                                     handleInputKeyDown(e, { rowIndex, colKey: col.key })
@@ -669,34 +831,16 @@ export function SheetsApp() {
                                     isRightAligned ? 'text-right' : 'text-left'
                                   }`}
                                 />
-                              ) : isAnomalyDefect ? (
-                                <div
-                                  className={`flex items-center gap-2 ${
-                                    isRightAligned ? 'justify-end' : 'justify-between'
-                                  }`}
-                                >
-                                  <span className="font-semibold text-[#A4262C]">
-                                    {cellVal !== undefined ? String(cellVal) : ''}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleFlagAnomaly({ rowIndex, colKey: col.key })
-                                    }
-                                    className="inline-flex shrink-0 items-center gap-1 rounded bg-[#A4262C] px-1.5 py-0.5 text-[10.5px] font-semibold text-white transition-colors hover:bg-[#8A1F24]"
-                                  >
-                                    <Flag className="h-2.5 w-2.5" />
-                                    Flag
-                                  </button>
-                                </div>
                               ) : (
                                 <span
                                   className={
-                                    isUnfixedDefect
-                                      ? 'font-semibold text-[#7A4F01]'
-                                      : isFixedDefect
-                                        ? 'font-semibold text-[#107C41]'
-                                        : 'text-[#201F1E]'
+                                    isFixedDefect
+                                      ? 'font-semibold text-[#107C41]'
+                                      : isErrorToken
+                                        ? 'font-mono font-semibold text-[#A4262C]'
+                                        : isGuidedUnfixed
+                                          ? 'font-semibold text-[#7A4F01]'
+                                          : 'text-[#201F1E]'
                                   }
                                 >
                                   {cellVal !== undefined ? String(cellVal) : ''}
@@ -711,6 +855,14 @@ export function SheetsApp() {
                 </tbody>
               </table>
             </div>
+
+            {activeSheet.status === 'pending' && (
+              <div className="flex items-center justify-between text-[11px] text-[#605E5C]">
+                <span>
+                  Click any cell to inspect <span className="font-mono">fx</span> · Double-click or edit in formula bar to fix · Press <kbd className="rounded border border-[#D2D0CE] bg-white px-1 font-mono text-[10px]">F</kbd> to flag selected row
+                </span>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -731,7 +883,7 @@ export function SheetsApp() {
         </div>
         <div className="flex items-center gap-3">
           <span>
-            Count: {activeSheet ? activeSheet.rows.length * activeSheet.columns.length : 0}
+            Cells: {activeSheet ? activeSheet.rows.length * activeSheet.columns.length : 0}
           </span>
           <span>100%</span>
         </div>

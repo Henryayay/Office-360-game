@@ -85,7 +85,7 @@ export function DesktopShell() {
     <div className="win11-wallpaper relative h-screen w-screen overflow-hidden select-none">
       <nav
         aria-label="Desktop shortcuts"
-        className="absolute top-2.5 left-3 z-[1] flex flex-col gap-1"
+        className="absolute top-2.5 bottom-14 left-3 z-[1] flex flex-col flex-wrap content-start gap-1"
       >
         {APP_ORDER.map((app) => {
           const meta = APP_REGISTRY[app];

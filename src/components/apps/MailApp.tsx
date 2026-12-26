@@ -11,7 +11,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { MailTask } from '../../domain/types';
-import { formatShiftTime } from '../../engine/simulation';
+import { formatShiftTime, getToolRemainingRunUses } from '../../engine/simulation';
 import { useDesktopStore } from '../../store/desktopStore';
 import { useGameStore } from '../../store/gameStore';
 
@@ -302,9 +302,12 @@ export function MailApp() {
   };
 
   const quickTool = sim.tools.quick_template;
+  const quickRunCap = quickTool.runCap;
+  const quickUsesLeft = getToolRemainingRunUses(quickTool);
+  const quickCapReached = quickRunCap !== null && quickUsesLeft <= 0;
   const quickToolCooling = quickTool.cooldownRemainingSec > 0;
   const quickToolDisabled =
-    quickTool.charges <= 0 || pendingMails.length === 0 || quickToolCooling;
+    quickCapReached || quickTool.charges <= 0 || pendingMails.length === 0 || quickToolCooling;
 
   const isExactMatch =
     activeMail !== null &&
@@ -357,13 +360,26 @@ export function MailApp() {
           type="button"
           onClick={handleQuickTemplate}
           disabled={quickToolDisabled}
+          title={
+            quickRunCap !== null
+              ? quickCapReached
+                ? `Quick Template shift limit reached (${quickTool.usesThisRun}/${quickRunCap} used).`
+                : `Ready charges: ${quickTool.charges} · Remaining shift cap: ${quickUsesLeft}/${quickRunCap}`
+              : `Ready charges: ${quickTool.charges}`
+          }
           className="inline-flex items-center gap-1.5 rounded border border-[#C8C6C4] bg-white px-2.5 py-1 text-[12px] font-medium text-[#201F1E] shadow-2xs transition-colors hover:border-[#0078D4] hover:bg-[#EFF6FC] disabled:cursor-not-allowed disabled:border-[#E1DFDD] disabled:bg-[#F3F2F1] disabled:text-[#A19F9D]"
         >
           <Zap className="h-3.5 w-3.5 text-[#0078D4]" />
-          <span>
-            {quickToolCooling
-              ? `Quick Template (${Math.ceil(quickTool.cooldownRemainingSec)}s)`
-              : `Quick Template (${quickTool.charges})`}
+          <span className="tabular-nums">
+            {quickCapReached && quickRunCap !== null
+              ? `Template Limit (0/${quickRunCap} left)`
+              : quickToolCooling
+                ? quickRunCap !== null
+                  ? `Quick Template (${Math.ceil(quickTool.cooldownRemainingSec)}s · ${quickUsesLeft}/${quickRunCap} left)`
+                  : `Quick Template (${Math.ceil(quickTool.cooldownRemainingSec)}s)`
+                : quickRunCap !== null
+                  ? `Quick Template (${quickTool.charges} ready · ${quickUsesLeft}/${quickRunCap} left)`
+                  : `Quick Template (${quickTool.charges})`}
           </span>
         </button>
 

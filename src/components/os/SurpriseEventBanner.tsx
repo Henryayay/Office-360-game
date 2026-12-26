@@ -1,5 +1,6 @@
 import { Coffee, Users, WifiOff } from 'lucide-react';
 import { playSubtleClick } from '../../audio/osSounds';
+import { getToolEarnableCharges } from '../../engine/simulation';
 import { useGameStore } from '../../store/gameStore';
 
 const SURPRISE_META = {
@@ -27,6 +28,7 @@ export function SurpriseEventBanner() {
   const phase = useGameStore((s) => s.sim.phase);
   const surprisePrompt = useGameStore((s) => s.sim.surprisePrompt);
   const tasks = useGameStore((s) => s.sim.tasks);
+  const tools = useGameStore((s) => s.sim.tools);
   const submitSurpriseChoice = useGameStore((s) => s.submitSurpriseChoice);
 
   if (phase !== 'active' || surprisePrompt.kind === 'none') {
@@ -96,7 +98,13 @@ export function SurpriseEventBanner() {
               {surprisePrompt.title}
             </h2>
             <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-              {surprisePrompt.body}
+              {surprisePrompt.kind === 'coffee_run'
+                ? getToolEarnableCharges(tools.quick_template) > 0
+                  ? 'Break room espresso is fresh. Take a 20s Coffee Boost (+8 KPI, 1.5x score) or keep grinding for +250 pts and +1 Quick Template.'
+                  : getToolEarnableCharges(tools.dnd) > 0
+                    ? 'Break room espresso is fresh. Take a 20s Coffee Boost (+8 KPI, 1.5x score) or keep grinding for +250 pts and +1 Do Not Disturb (Template cap reached).'
+                    : 'Break room espresso is fresh. Take a 20s Coffee Boost (+8 KPI, 1.5x score) or keep grinding for a +350 pts bonus (Template cap reached).'
+                : surprisePrompt.body}
             </p>
           </div>
         </div>
@@ -108,14 +116,18 @@ export function SurpriseEventBanner() {
               onClick={() => handleChoice('take_break')}
               className="w-full rounded-md bg-[#0078D4] px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-[#106EBE] active:bg-[#005A9E]"
             >
-              Take Coffee Boost (+10 KPI · 1.5x)
+              Take Coffee Boost (+8 KPI · 1.5x)
             </button>
             <button
               type="button"
               onClick={() => handleChoice('keep_grinding')}
               className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
             >
-              Keep Grinding (+250 pts · +1 Template)
+              {getToolEarnableCharges(tools.quick_template) > 0
+                ? 'Keep Grinding (+250 pts · +1 Template)'
+                : getToolEarnableCharges(tools.dnd) > 0
+                  ? 'Keep Grinding (+250 pts · +1 DND · Template cap)'
+                  : 'Keep Grinding (+350 pts · Template cap)'}
             </button>
           </div>
         )}

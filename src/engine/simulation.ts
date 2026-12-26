@@ -2,13 +2,14 @@ import {
   CALENDAR_DAYS,
   CALENDAR_HOURS,
   DIFFICULTY_CONFIG,
+  DIFFICULTY_ORDER,
   INITIAL_KPI_SCORE,
   KPI_TIERS,
   POLYOMINO_SHAPES,
   SHIFT_DURATION_MINUTES,
   SHIFT_MODIFIER_CONFIG,
   SHIFT_START_HOUR,
-  SLIDE_SNAP_TOLERANCE_PX,
+  SLIDE_SNAP_TOLERANCE_BY_DIFFICULTY,
   WORKDAY_SCHEDULE,
   formatHourRow,
   rotateShapeCells,
@@ -19,18 +20,21 @@ import {
   type CellOffset,
   type ChatReplyQuality,
   type ChatTask,
+  type ComplexityTier,
   type DifficultyId,
   type KpiTierConfig,
   type MailTask,
   type OfficeTask,
   type OnboardingStepId,
   type ScheduledSurprise,
+  type SheetCrossAppQuery,
   type SheetTask,
   type ShiftGrade,
   type ShiftModifierId,
   type ShiftStats,
   type SimulationEvent,
   type SimulationState,
+  type SlideElement,
   type SlideFixPayload,
   type SlideTask,
   type SurpriseEventKind,
@@ -43,7 +47,6 @@ import {
   CALENDAR_TEMPLATES,
   CHAT_TRIAGE_TEMPLATES,
   CROSS_APP_CHAT_TEMPLATES,
-  INITIAL_FIXED_CALENDAR_CELLS,
   MAIL_TEMPLATES,
   SHEET_TEMPLATES,
   SLIDE_TEMPLATES,
@@ -52,6 +55,7 @@ import {
   createOnboardingMailTask,
   createOnboardingSheetTask,
   createOnboardingSlideTask,
+  getInitialFixedCalendarCells,
 } from './contentBank';
 
 export { formatHourRow, rotateShapeCells };
@@ -78,11 +82,14 @@ export interface MailPhishingResult extends SimulationStepResult {
 export interface SheetFixResult extends SimulationStepResult {
   accepted: boolean;
   completed: boolean;
+  reason?: string;
+  kpiDelta?: number;
 }
 
 export interface CalendarPieceValidation {
   valid: boolean;
   reason?: string;
+  outOfBounds?: boolean;
   cells: CellOffset[];
   clearedRows: number[];
   clearedCols: number[];
@@ -91,10 +98,12 @@ export interface CalendarPieceValidation {
 export interface CalendarPlaceResult extends SimulationStepResult {
   accepted: boolean;
   reason?: string;
+  kpiDelta?: number;
   linesCleared: number;
   clearedRows: number[];
   clearedCols: number[];
   autoArchivedCol?: number;
+  autoArchivedCols?: number[];
 }
 
 export interface CalendarHoldResult extends SimulationStepResult {
@@ -109,12 +118,16 @@ export interface ChatTriageResult extends SimulationStepResult {
 
 export interface ChatCrossAppResult extends SimulationStepResult {
   accepted: boolean;
+  reason?: string;
+  kpiDelta?: number;
 }
 
 export interface SlideFixResult extends SimulationStepResult {
   accepted: boolean;
   completed: boolean;
   reason?: string;
+  kpiDelta?: number;
+  mistakePenalty?: boolean;
 }
 
 export interface ToolActivationResult extends SimulationStepResult {
@@ -143,7 +156,90 @@ const COFFEE_BOOST_DURATION_SEC = 45;
 const COFFEE_BOOST_SPAWN_PAUSE_SEC = 15;
 const ALL_HANDS_BREATHER_DURATION_SEC = 25;
 const SPOT_CHECK_BOUNTY_DURATION_SEC = 45;
-const AUTO_ARCHIVE_OCCUPANCY_THRESHOLD = 24;
+const CALENDAR_ESCALATION_THRESHOLDS = [105, 240, 330] as const;
+
+export function getToolRemainingRunUses(tool: ToolState): number {
+  if (tool.runCap === null) {
+    return Infinity;
+  }
+  return Math.max(0, tool.runCap - tool.usesThisRun);
+}
+
+export function getToolEarnableCharges(tool: ToolState): number {
+  const budgetCap =
+    tool.runCap === null
+      ? tool.maxCharges
+      : Math.min(tool.maxCharges, getToolRemainingRunUses(tool));
+  return Math.max(0, budgetCap - tool.charges);
+}
+
+export function getTaskComplexityTier(
+  difficulty: DifficultyId,
+  shiftMinutes: number
+): ComplexityTier {
+  if (difficulty === 'intern') {
+    return shiftMinutes < 240 ? 1 : 2;
+  }
+  if (difficulty === 'analyst') {
+    if (shiftMinutes < 105) {
+      return 1;
+    }
+    return shiftMinutes < 330 ? 2 : 3;
+  }
+  if (difficulty === 'manager') {
+    return shiftMinutes < 180 ? 2 : 3;
+  }
+  return shiftMinutes < 105 ? 2 : 3;
+}
+
+function shuffleWithRng<T>(items: readonly T[], rng: Rng): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = copy[i]!;
+    copy[i] = copy[j]!;
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+function normalizeWordToken(word: string): string {
+  return word
+    .trim()
+    .replace(/^[^a-zA-Z0-9%$]+|[^a-zA-Z0-9%$]+$/g, '')
+    .toLowerCase();
+}
+
+function matchesSlideDataValue(submitted: string, expected: string): boolean {
+  const normSub = normalizeComparableValue(submitted);
+  const normExp = normalizeComparableValue(expected);
+  if (normSub.length === 0) {
+    return false;
+  }
+  if (normSub === normExp) {
+    return true;
+  }
+  const tokenMatch = expected.match(/[-+]?\$?\d[\d,.]*%?[kKmMbBxX]?/);
+  if (tokenMatch) {
+    const coreToken = normalizeComparableValue(tokenMatch[0]);
+    if (coreToken.length > 0 && normSub === coreToken) {
+      return true;
+    }
+    const coreNoPct = coreToken.replace(/%$/, '');
+    const subNoPct = normSub.replace(/%$/, '');
+    if (coreNoPct.length > 0 && subNoPct === coreNoPct) {
+      return true;
+    }
+    const subTokens = submitted.match(/[-+]?\$?\d[\d,.]*%?[kKmMbBxX]?/g);
+    if (subTokens && subTokens.length === 1 && subTokens[0]) {
+      const subCore = normalizeComparableValue(subTokens[0]);
+      if (subCore === coreToken || (coreNoPct.length > 0 && subCore.replace(/%$/, '') === coreNoPct)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 const SURPRISE_KINDS: readonly SurpriseEventKind[] = [
   'coffee_run',
@@ -180,20 +276,24 @@ function createEmptyStats(): ShiftStats {
 }
 
 function createInitialTools(difficulty: DifficultyId): Record<ToolId, ToolState> {
-  const quickTemplateStartCharges =
-    difficulty === 'intern' || difficulty === 'analyst' ? 2 : 1;
+  const runCap = DIFFICULTY_CONFIG[difficulty].quickTemplateRunCap;
+  const quickTemplateStartCharges = difficulty === 'intern' ? 2 : 1;
   return {
     dnd: {
       charges: 1,
       maxCharges: 3,
+      runCap: null,
+      usesThisRun: 0,
       activeRemainingSec: 0,
       cooldownRemainingSec: 0,
       streakProgress: 0,
       streakNeeded: 3,
     },
     quick_template: {
-      charges: quickTemplateStartCharges,
-      maxCharges: 3,
+      charges: Math.min(quickTemplateStartCharges, runCap),
+      maxCharges: Math.min(3, runCap),
+      runCap,
+      usesThisRun: 0,
       activeRemainingSec: 0,
       cooldownRemainingSec: 0,
       streakProgress: 0,
@@ -208,9 +308,11 @@ export function createEmptyCalendarBoard(): CalendarBoardCell[][] {
   );
 }
 
-export function createInitialCalendarBoard(): CalendarBoardCell[][] {
+export function createInitialCalendarBoard(
+  difficulty: DifficultyId = 'analyst'
+): CalendarBoardCell[][] {
   const board = createEmptyCalendarBoard();
-  for (const seed of INITIAL_FIXED_CALENDAR_CELLS) {
+  for (const seed of getInitialFixedCalendarCells(difficulty)) {
     const row = board[seed.row];
     if (row && seed.col >= 0 && seed.col < CALENDAR_DAYS) {
       row[seed.col] = {
@@ -406,12 +508,15 @@ export function isSpawnPausedByBuffs(buffs: readonly ActiveBuff[]): boolean {
 
 export function validateCalendarPiecePlacement(
   board: readonly (readonly CalendarBoardCell[])[],
-  task: Pick<CalendarTask, 'shapeId' | 'rotation' | 'allowedDays' | 'allowedHours'>,
+  task: Pick<
+    CalendarTask,
+    'shapeId' | 'rotation' | 'allowedDays' | 'allowedHours' | 'bufferMode' | 'conflictOrganizer' | 'rotationLocked'
+  >,
   anchorCol: number,
   anchorRow: number,
   rotation?: CalendarRotation
 ): CalendarPieceValidation {
-  const effectiveRotation = rotation ?? task.rotation;
+  const effectiveRotation = task.rotationLocked ? task.rotation : (rotation ?? task.rotation);
   const offsets = rotateShapeCells(POLYOMINO_SHAPES[task.shapeId], effectiveRotation);
   const cells = offsets.map((offset) => ({
     col: anchorCol + offset.col,
@@ -421,6 +526,7 @@ export function validateCalendarPiecePlacement(
   if (!Number.isInteger(anchorCol) || !Number.isInteger(anchorRow)) {
     return {
       valid: false,
+      outOfBounds: true,
       reason: 'Invalid calendar grid coordinates.',
       cells,
       clearedRows: [],
@@ -437,12 +543,16 @@ export function validateCalendarPiecePlacement(
     ) {
       return {
         valid: false,
+        outOfBounds: true,
         reason: 'Meeting block extends outside Mon–Fri 9 AM–5 PM grid.',
         cells,
         clearedRows: [],
         clearedCols: [],
       };
     }
+  }
+
+  for (const cell of cells) {
     if (task.allowedDays && !task.allowedDays.includes(cell.col)) {
       return {
         valid: false,
@@ -470,6 +580,57 @@ export function validateCalendarPiecePlacement(
         clearedRows: [],
         clearedCols: [],
       };
+    }
+  }
+
+  if (task.bufferMode) {
+    for (const cell of cells) {
+      for (const dRow of [-1, 1] as const) {
+        const adjRow = cell.row + dRow;
+        if (adjRow < 0 || adjRow >= CALENDAR_HOURS) {
+          continue;
+        }
+        const neighbor = board[adjRow]?.[cell.col];
+        if (!neighbor) {
+          continue;
+        }
+        if (task.bufferMode === 'fixed' && neighbor.fixed) {
+          return {
+            valid: false,
+            reason: `Requires a 1-hour buffer around fixed "${neighbor.title}".`,
+            cells,
+            clearedRows: [],
+            clearedCols: [],
+          };
+        }
+        if (task.bufferMode === 'any') {
+          return {
+            valid: false,
+            reason: `Requires a 1-hour buffer around "${neighbor.title}".`,
+            cells,
+            clearedRows: [],
+            clearedCols: [],
+          };
+        }
+      }
+    }
+  }
+
+  if (task.conflictOrganizer) {
+    const usedCols = new Set(cells.map((c) => c.col));
+    for (const col of usedCols) {
+      for (let row = 0; row < CALENDAR_HOURS; row += 1) {
+        const existing = board[row]?.[col];
+        if (existing && existing.organizer === task.conflictOrganizer) {
+          return {
+            valid: false,
+            reason: `Cannot schedule on the same day as ${task.conflictOrganizer}.`,
+            cells,
+            clearedRows: [],
+            clearedCols: [],
+          };
+        }
+      }
     }
   }
 
@@ -517,11 +678,17 @@ export function validateCalendarPiecePlacement(
   };
 }
 
-function hasAnyValidPlacement(
+export function hasAnyValidPlacement(
   board: readonly (readonly CalendarBoardCell[])[],
-  task: Pick<CalendarTask, 'shapeId' | 'rotation' | 'allowedDays' | 'allowedHours'>
+  task: Pick<
+    CalendarTask,
+    'shapeId' | 'rotation' | 'allowedDays' | 'allowedHours' | 'bufferMode' | 'conflictOrganizer' | 'rotationLocked'
+  >
 ): boolean {
-  for (const rot of [0, 1, 2, 3] as const) {
+  const rotations: readonly CalendarRotation[] = task.rotationLocked
+    ? [task.rotation]
+    : ([0, 1, 2, 3] as const);
+  for (const rot of rotations) {
     for (let row = 0; row < CALENDAR_HOURS; row += 1) {
       for (let col = 0; col < CALENDAR_DAYS; col += 1) {
         if (validateCalendarPiecePlacement(board, task, col, row, rot).valid) {
@@ -545,11 +712,31 @@ function countOccupiedCells(board: readonly (readonly CalendarBoardCell[])[]): n
   return count;
 }
 
-function autoArchiveFullestDayColumn(
-  board: readonly (readonly CalendarBoardCell[])[]
+function clearDayColumn(
+  board: readonly (readonly CalendarBoardCell[])[],
+  col: number
+): CalendarBoardCell[][] {
+  const nextBoard = cloneCalendarBoard(board);
+  for (let row = 0; row < CALENDAR_HOURS; row += 1) {
+    const r = nextBoard[row];
+    if (r) {
+      r[col] = null;
+    }
+  }
+  return nextBoard;
+}
+
+function pickBestColumnToClear(
+  board: readonly (readonly CalendarBoardCell[])[],
+  tasksToUnblock: readonly Pick<
+    CalendarTask,
+    'shapeId' | 'rotation' | 'allowedDays' | 'allowedHours' | 'bufferMode' | 'conflictOrganizer' | 'rotationLocked'
+  >[]
 ): { board: CalendarBoardCell[][]; archivedCol: number | undefined } {
   let bestCol = -1;
-  let bestCount = 0;
+  let bestUnblocked = -1;
+  let bestOccupancy = 0;
+
   for (let col = 0; col < CALENDAR_DAYS; col += 1) {
     let colCount = 0;
     for (let row = 0; row < CALENDAR_HOURS; row += 1) {
@@ -557,22 +744,30 @@ function autoArchiveFullestDayColumn(
         colCount += 1;
       }
     }
-    if (colCount > bestCount) {
-      bestCount = colCount;
+    if (colCount === 0) {
+      continue;
+    }
+    const candidate = clearDayColumn(board, col);
+    let unblocked = 0;
+    for (const t of tasksToUnblock) {
+      if (hasAnyValidPlacement(candidate, t)) {
+        unblocked += 1;
+      }
+    }
+    if (
+      unblocked > bestUnblocked ||
+      (unblocked === bestUnblocked && colCount > bestOccupancy)
+    ) {
+      bestUnblocked = unblocked;
+      bestOccupancy = colCount;
       bestCol = col;
     }
   }
+
   if (bestCol === -1) {
     return { board: cloneCalendarBoard(board), archivedCol: undefined };
   }
-  const nextBoard = cloneCalendarBoard(board);
-  for (let row = 0; row < CALENDAR_HOURS; row += 1) {
-    const r = nextBoard[row];
-    if (r) {
-      r[bestCol] = null;
-    }
-  }
-  return { board: nextBoard, archivedCol: bestCol };
+  return { board: clearDayColumn(board, bestCol), archivedCol: bestCol };
 }
 
 function pickFromPool<T extends { templateId: string }>(
@@ -694,6 +889,19 @@ function spawnMailTask(state: SimulationState, rng: Rng): { state: SimulationSta
   };
 }
 
+function getTargetSheetDefectCount(difficulty: DifficultyId, shiftMinutes: number): number {
+  if (difficulty === 'intern') {
+    return 1;
+  }
+  if (difficulty === 'analyst') {
+    return shiftMinutes < 180 ? 1 : 2;
+  }
+  if (difficulty === 'manager') {
+    return shiftMinutes < 330 ? 2 : 3;
+  }
+  return shiftMinutes < 105 ? 2 : 3;
+}
+
 function spawnSheetTask(
   state: SimulationState,
   rng: Rng
@@ -701,21 +909,62 @@ function spawnSheetTask(
   const config = DIFFICULTY_CONFIG[state.difficulty];
   const tpl = pickFromPool(SHEET_TEMPLATES, state.usedContentIds, rng);
   const { id, nextSequenceId } = nextId(state, 'sheet');
-  const sla = Math.round(tpl.slaMinutes * config.slaMultiplier);
+
+  const desiredDefects = getTargetSheetDefectCount(state.difficulty, state.shiftMinutes);
+  const activeCount = Math.max(1, Math.min(desiredDefects, tpl.defects.length));
+  const activeTemplateDefects = tpl.defects.slice(0, activeCount);
+  const inactiveTemplateDefects = tpl.defects.slice(activeCount);
+
+  const rows = tpl.rows.map((r) => ({ ...r }));
+  const cellFormulas = tpl.cellFormulas ? { ...tpl.cellFormulas } : undefined;
+
+  // Ensure inactive defects remain clean even if a template stored broken cells
+  for (const inactive of inactiveTemplateDefects) {
+    const row = rows[inactive.rowIndex];
+    if (row && inactive.auditKind !== 'flag_anomaly') {
+      row[inactive.colKey] = inactive.resolvedDisplayValue ?? inactive.expectedValue;
+    }
+  }
+
+  // Inject active defects' broken values into cloned rows
+  const defects = activeTemplateDefects.map((d) => {
+    const row = rows[d.rowIndex];
+    if (row && d.currentValue !== undefined) {
+      row[d.colKey] = d.currentValue;
+    }
+    if (cellFormulas && d.brokenFormulaDisplay) {
+      cellFormulas[`${d.rowIndex}:${d.colKey}`] = d.brokenFormulaDisplay;
+    }
+    return {
+      ...d,
+      formulaChoices: d.formulaChoices ? shuffleWithRng(d.formulaChoices, rng) : undefined,
+      fixed: false,
+    };
+  });
+
+  const extraDefectMinutes = 8 * Math.max(0, activeCount - 1);
+  const sla = Math.round((tpl.slaMinutes + extraDefectMinutes) * config.slaMultiplier);
+
   const task: SheetTask = {
     id,
     app: 'sheets',
     fileName: tpl.fileName,
     sheetTab: tpl.sheetTab,
     title: tpl.title,
+    auditBrief: tpl.auditBrief ?? `Audit ${tpl.title} for calculation, formula, or policy discrepancies.`,
+    guided: false,
+    auditErrors: 0,
     columns: tpl.columns.map((c) => ({ ...c })),
-    rows: tpl.rows.map((r) => ({ ...r })),
-    defects: tpl.defects.map((d) => ({
-      ...d,
-      formulaChoices: d.formulaChoices ? [...d.formulaChoices] : undefined,
-      fixed: false,
-    })),
+    rows,
+    defects,
     referenceKey: { ...tpl.referenceKey },
+    crossAppQueries: tpl.crossAppQueries
+      ? tpl.crossAppQueries.map((q) => ({
+          ...q,
+          acceptedAliases: q.acceptedAliases ? [...q.acceptedAliases] : undefined,
+        }))
+      : undefined,
+    cellFormulas,
     createdAtMin: state.shiftMinutes,
     dueAtMin: Math.min(SHIFT_DURATION_MINUTES + 15, state.shiftMinutes + sla),
     status: 'pending',
@@ -731,6 +980,45 @@ function spawnSheetTask(
   };
 }
 
+function sampleCalendarTargetTier(
+  difficulty: DifficultyId,
+  shiftMinutes: number,
+  rng: Rng
+): ComplexityTier {
+  const phaseIdx = shiftMinutes < 160 ? 0 : shiftMinutes < 320 ? 1 : 2;
+  const table: Record<DifficultyId, readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]]> = {
+    intern: [
+      [0.85, 0.15, 0],
+      [0.55, 0.4, 0.05],
+      [0.35, 0.5, 0.15],
+    ],
+    analyst: [
+      [0.5, 0.45, 0.05],
+      [0.25, 0.55, 0.2],
+      [0.1, 0.5, 0.4],
+    ],
+    manager: [
+      [0.25, 0.55, 0.2],
+      [0.1, 0.5, 0.4],
+      [0, 0.4, 0.6],
+    ],
+    vp: [
+      [0.1, 0.5, 0.4],
+      [0, 0.35, 0.65],
+      [0, 0.2, 0.8],
+    ],
+  };
+  const [w1, w2] = table[difficulty][phaseIdx]!;
+  const roll = rng();
+  if (roll < w1) {
+    return 1;
+  }
+  if (roll < w1 + w2) {
+    return 2;
+  }
+  return 3;
+}
+
 function spawnCalendarTask(
   state: SimulationState,
   rng: Rng
@@ -743,21 +1031,27 @@ function spawnCalendarTask(
   );
 
   let workingBoard = state.calendarBoard;
+  const toCheckable = (tpl: (typeof CALENDAR_TEMPLATES)[number]) => ({
+    shapeId: tpl.shapeId,
+    rotation: 0 as CalendarRotation,
+    allowedDays: tpl.allowedDays,
+    allowedHours: tpl.allowedHours,
+    bufferMode: tpl.bufferMode,
+    conflictOrganizer: tpl.conflictOrganizer,
+    rotationLocked: tpl.rotationLocked,
+  });
+
   const findFeasible = (board: readonly (readonly CalendarBoardCell[])[]) =>
     CALENDAR_TEMPLATES.filter(
-      (tpl) =>
-        !pendingTitles.has(tpl.title) &&
-        hasAnyValidPlacement(board, {
-          shapeId: tpl.shapeId,
-          rotation: 0,
-          allowedDays: tpl.allowedDays,
-          allowedHours: tpl.allowedHours,
-        })
+      (tpl) => !pendingTitles.has(tpl.title) && hasAnyValidPlacement(board, toCheckable(tpl))
     );
 
   let feasible = findFeasible(workingBoard);
   if (feasible.length === 0) {
-    const archived = autoArchiveFullestDayColumn(workingBoard);
+    const candidates = CALENDAR_TEMPLATES.filter((tpl) => !pendingTitles.has(tpl.title)).map(
+      toCheckable
+    );
+    const archived = pickBestColumnToClear(workingBoard, candidates);
     workingBoard = archived.board;
     feasible = findFeasible(workingBoard);
   }
@@ -765,7 +1059,11 @@ function spawnCalendarTask(
     return null;
   }
 
-  const tpl = pickFromPool(feasible, state.usedContentIds, rng);
+  const targetTier = sampleCalendarTargetTier(state.difficulty, state.shiftMinutes, rng);
+  const tierMatched = feasible.filter((tpl) => (tpl.tier ?? 1) === targetTier);
+  const pool = tierMatched.length > 0 ? tierMatched : feasible;
+
+  const tpl = pickFromPool(pool, state.usedContentIds, rng);
   const { id, nextSequenceId } = nextId(state, 'cal');
   const sla = Math.round(tpl.slaMinutes * config.slaMultiplier);
   const task: CalendarTask = {
@@ -779,6 +1077,12 @@ function spawnCalendarTask(
     constraintLabel: tpl.constraintLabel,
     allowedDays: tpl.allowedDays ? [...tpl.allowedDays] : undefined,
     allowedHours: tpl.allowedHours ? [...tpl.allowedHours] : undefined,
+    priority: tpl.priority,
+    rotationLocked: tpl.rotationLocked,
+    bufferMode: tpl.bufferMode,
+    conflictOrganizer: tpl.conflictOrganizer,
+    constraintChips: tpl.constraintChips ? [...tpl.constraintChips] : undefined,
+    tier: tpl.tier,
     createdAtMin: state.shiftMinutes,
     dueAtMin: Math.min(SHIFT_DURATION_MINUTES + 15, state.shiftMinutes + sla),
     status: 'pending',
@@ -795,6 +1099,10 @@ function spawnCalendarTask(
   };
 }
 
+function difficultyRank(difficulty: DifficultyId): number {
+  return DIFFICULTY_ORDER.indexOf(difficulty);
+}
+
 function findReferenceableSheet(state: SimulationState): SheetTask | null {
   const queriedSheets = new Set(
     state.tasks
@@ -803,11 +1111,36 @@ function findReferenceableSheet(state: SimulationState): SheetTask | null {
   );
   for (let i = state.tasks.length - 1; i >= 0; i -= 1) {
     const t = state.tasks[i];
-    if (t && t.app === 'sheets' && t.referenceKey && !queriedSheets.has(t.fileName)) {
+    if (
+      t &&
+      t.app === 'sheets' &&
+      (Boolean(t.referenceKey) || Boolean(t.crossAppQueries && t.crossAppQueries.length > 0)) &&
+      !queriedSheets.has(t.fileName)
+    ) {
       return t;
     }
   }
   return null;
+}
+
+function selectCrossAppQuery(
+  sheet: SheetTask,
+  difficulty: DifficultyId,
+  rng: Rng
+): SheetCrossAppQuery | null {
+  if (!sheet.crossAppQueries || sheet.crossAppQueries.length === 0) {
+    return null;
+  }
+  const rank = difficultyRank(difficulty);
+  const eligible = sheet.crossAppQueries.filter(
+    (q) => !q.minDifficulty || difficultyRank(q.minDifficulty) <= rank
+  );
+  const pool = eligible.length > 0 ? eligible : sheet.crossAppQueries;
+  // Prefer higher-tier queries matching the current difficulty when available
+  const maxRank = Math.max(...pool.map((q) => (q.minDifficulty ? difficultyRank(q.minDifficulty) : 0)));
+  const topPool = pool.filter((q) => (q.minDifficulty ? difficultyRank(q.minDifficulty) : 0) === maxRank);
+  const chosenPool = topPool.length > 0 ? topPool : pool;
+  return chosenPool[Math.floor(rng() * chosenPool.length)] ?? chosenPool[0] ?? null;
 }
 
 function spawnChatTask(
@@ -819,32 +1152,46 @@ function spawnChatTask(
   const refSheet = findReferenceableSheet(state);
   const shouldCrossApp = refSheet !== null && (!allowTriage || rng() < 0.45);
 
-  if (shouldCrossApp && refSheet && refSheet.referenceKey) {
-    const promptTpl = pickFromPool(CROSS_APP_CHAT_TEMPLATES, [], rng);
-    const { id, nextSequenceId } = nextId(state, 'chat');
-    const sla = Math.round(promptTpl.slaMinutes * config.slaMultiplier);
-    const task: ChatTask = {
-      id,
-      app: 'chat',
-      sender: promptTpl.sender,
-      senderRole: promptTpl.senderRole,
-      kind: 'cross_app',
-      message: promptTpl.buildMessage(refSheet.fileName, refSheet.referenceKey.label),
-      expectedValue: refSheet.referenceKey.value,
-      sourceSheetName: refSheet.fileName,
-      sourceMetricLabel: refSheet.referenceKey.label,
-      createdAtMin: state.shiftMinutes,
-      dueAtMin: Math.min(SHIFT_DURATION_MINUTES + 15, state.shiftMinutes + sla),
-      status: 'pending',
-    };
-    return {
-      task,
-      state: {
-        ...state,
-        nextSequenceId,
-        tasks: [...state.tasks, task],
-      },
-    };
+  if (shouldCrossApp && refSheet) {
+    const query = selectCrossAppQuery(refSheet, state.difficulty, rng);
+    const metricLabel = query?.label ?? refSheet.referenceKey?.label;
+    const expectedValue = query?.expectedValue ?? refSheet.referenceKey?.value;
+    if (metricLabel && expectedValue) {
+      const promptTpl = pickFromPool(CROSS_APP_CHAT_TEMPLATES, [], rng);
+      const { id, nextSequenceId } = nextId(state, 'chat');
+      const hasUnfixedDefects =
+        refSheet.status === 'pending' && refSheet.defects.some((d) => !d.fixed);
+      const baseSla = hasUnfixedDefects
+        ? Math.max(54, promptTpl.slaMinutes)
+        : promptTpl.slaMinutes;
+      const sla = Math.round(baseSla * config.slaMultiplier);
+      const task: ChatTask = {
+        id,
+        app: 'chat',
+        sender: promptTpl.sender,
+        senderRole: promptTpl.senderRole,
+        channelLabel: '#finance-ops',
+        kind: 'cross_app',
+        message: promptTpl.buildMessage(refSheet.fileName, metricLabel),
+        expectedValue,
+        acceptedAliases: query?.acceptedAliases ? [...query.acceptedAliases] : undefined,
+        staleExpectedValue: query?.staleValue,
+        wrongAttempts: 0,
+        sourceSheetName: refSheet.fileName,
+        sourceMetricLabel: metricLabel,
+        createdAtMin: state.shiftMinutes,
+        dueAtMin: Math.min(SHIFT_DURATION_MINUTES + 15, state.shiftMinutes + sla),
+        status: 'pending',
+      };
+      return {
+        task,
+        state: {
+          ...state,
+          nextSequenceId,
+          tasks: [...state.tasks, task],
+        },
+      };
+    }
   }
 
   if (!allowTriage) {
@@ -854,14 +1201,45 @@ function spawnChatTask(
   const tpl = pickFromPool(CHAT_TRIAGE_TEMPLATES, state.usedContentIds, rng);
   const { id, nextSequenceId } = nextId(state, 'chat');
   const sla = Math.round(tpl.slaMinutes * config.slaMultiplier);
+
+  let selectedReplies = tpl.replies.map((r) => ({ ...r }));
+  if (state.difficulty === 'intern' && selectedReplies.length > 3) {
+    const optimal = selectedReplies.find((r) => r.quality === 'optimal');
+    const neutral = selectedReplies.find((r) => r.quality === 'neutral');
+    const blunders = selectedReplies.filter((r) => r.quality === 'blunder');
+    const chosenBlunder = blunders[Math.floor(rng() * blunders.length)] ?? blunders[0];
+    selectedReplies = [optimal, neutral, chosenBlunder].filter(
+      (r): r is NonNullable<typeof r> => Boolean(r)
+    );
+  }
+  const shuffledReplies = shuffleWithRng(selectedReplies, rng);
+
+  const includeFollowUp =
+    Boolean(tpl.followUp) &&
+    (state.difficulty === 'manager' ||
+      state.difficulty === 'vp' ||
+      (state.difficulty === 'analyst' && state.shiftMinutes >= 240));
+
   const task: ChatTask = {
     id,
     app: 'chat',
     sender: tpl.sender,
     senderRole: tpl.senderRole,
+    channelLabel: tpl.channelLabel,
     kind: 'triage',
     message: tpl.message,
-    replies: tpl.replies.map((r) => ({ ...r })),
+    replies: shuffledReplies,
+    followUp:
+      includeFollowUp && tpl.followUp
+        ? {
+            message: tpl.followUp.message,
+            replies: shuffleWithRng(
+              tpl.followUp.replies.map((r) => ({ ...r })),
+              rng
+            ),
+            triggered: false,
+          }
+        : undefined,
     createdAtMin: state.shiftMinutes,
     dueAtMin: Math.min(SHIFT_DURATION_MINUTES + 15, state.shiftMinutes + sla),
     status: 'pending',
@@ -879,6 +1257,82 @@ function spawnChatTask(
 
 const TASK_APP_POOL: readonly TaskAppId[] = ['mail', 'sheets', 'calendar', 'chat', 'slides'];
 
+function getTargetSlideIssueCount(difficulty: DifficultyId, shiftMinutes: number): number {
+  if (difficulty === 'intern') {
+    return 2;
+  }
+  if (difficulty === 'analyst') {
+    return shiftMinutes < 240 ? 2 : 3;
+  }
+  return 3;
+}
+
+function materializeSlideElement(
+  el: SlideElement,
+  targetIssues: number,
+  rng: Rng
+): SlideElement {
+  const base: SlideElement = {
+    ...el,
+    typoSuggestions: el.typoSuggestions ? shuffleWithRng(el.typoSuggestions, rng) : undefined,
+    chartOptions: el.chartOptions
+      ? shuffleWithRng(
+          el.chartOptions.map((opt) => ({ ...opt })),
+          rng
+        )
+      : undefined,
+  };
+
+  if (!base.interactive) {
+    return base;
+  }
+
+  const tier = base.defectTier ?? 1;
+  if (tier > targetIssues) {
+    // Materialize higher-tier defect pre-resolved so slide stays valid & clean
+    const resolved: SlideElement = {
+      ...base,
+      interactive: false,
+      resolved: true,
+    };
+    if (base.issueKind === 'align_element') {
+      resolved.x = base.targetX ?? base.x;
+      resolved.y = base.targetY ?? base.y;
+    } else if (base.issueKind === 'fix_typo') {
+      resolved.bodyText =
+        base.cleanBodyText ??
+        (base.typoWord && base.correctWord
+          ? base.bodyText.replace(base.typoWord, base.correctWord)
+          : base.bodyText);
+    } else if (base.issueKind === 'fix_data') {
+      resolved.bodyText = base.cleanBodyText ?? base.expectedValue ?? base.bodyText;
+    } else if (base.issueKind === 'insert_chart' && base.chartOptions) {
+      const correctOpt = base.chartOptions.find((opt) => opt.correct);
+      if (correctOpt) {
+        resolved.kind = 'chart';
+        resolved.label = correctOpt.label;
+        resolved.bodyText = correctOpt.subtitle;
+        resolved.chartVisual = correctOpt.visual;
+      }
+    }
+    return resolved;
+  }
+
+  // Active defect: if insert_chart has a pre-placed mismatched chart, render it as 'chart'
+  if (base.issueKind === 'insert_chart' && base.wrongChartLabel) {
+    return {
+      ...base,
+      kind: 'chart',
+      label: base.wrongChartLabel,
+      bodyText: base.wrongChartSubtitle ?? base.bodyText,
+      chartVisual: base.wrongChartVisual ?? base.chartVisual,
+      resolved: false,
+    };
+  }
+
+  return { ...base, resolved: false };
+}
+
 function spawnSlideTask(
   state: SimulationState,
   rng: Rng
@@ -887,6 +1341,11 @@ function spawnSlideTask(
   const tpl = pickFromPool(SLIDE_TEMPLATES, state.usedContentIds, rng);
   const { id, nextSequenceId } = nextId(state, 'slide');
   const sla = Math.round(tpl.slaMinutes * config.slaMultiplier);
+  const targetIssues = getTargetSlideIssueCount(state.difficulty, state.shiftMinutes);
+
+  const elements = tpl.elements.map((el) => materializeSlideElement(el, targetIssues, rng));
+  const totalIssues = elements.filter((el) => el.interactive && !el.resolved).length;
+
   const task: SlideTask = {
     id,
     app: 'slides',
@@ -894,13 +1353,13 @@ function spawnSlideTask(
     slideNumber: tpl.slideNumber,
     slideTitle: tpl.slideTitle,
     presenter: tpl.presenter,
+    presenterNotes: tpl.presenterNotes ?? tpl.instruction,
     issueKind: tpl.issueKind,
     instruction: tpl.instruction,
-    elements: tpl.elements.map((el) => ({
-      ...el,
-      typoSuggestions: el.typoSuggestions ? [...el.typoSuggestions] : undefined,
-      chartOptions: el.chartOptions ? el.chartOptions.map((opt) => ({ ...opt })) : undefined,
-    })),
+    elements,
+    totalIssues: Math.max(1, totalIssues),
+    mistakes: 0,
+    isOnboarding: false,
     createdAtMin: state.shiftMinutes,
     dueAtMin: Math.min(SHIFT_DURATION_MINUTES + 15, state.shiftMinutes + sla),
     status: 'pending',
@@ -975,8 +1434,10 @@ export function createLockScreenSimulation(
     elapsedRealSec: 0,
     kpiScore: INITIAL_KPI_SCORE,
     tasks: [],
-    calendarBoard: createInitialCalendarBoard(),
+    calendarBoard: createInitialCalendarBoard(difficulty),
     heldCalendarTaskId: null,
+    calendarHoldLocked: false,
+    calendarEscalationStage: 0,
     tools: createInitialTools(difficulty),
     hazard: { kind: 'none' },
     activeBuffs: [],
@@ -1005,8 +1466,10 @@ export function createInitialSimulation(
     elapsedRealSec: 0,
     kpiScore: INITIAL_KPI_SCORE,
     tasks: [],
-    calendarBoard: createInitialCalendarBoard(),
+    calendarBoard: createInitialCalendarBoard(difficulty),
     heldCalendarTaskId: null,
+    calendarHoldLocked: false,
+    calendarEscalationStage: 0,
     tools: createInitialTools(difficulty),
     hazard: { kind: 'none' },
     activeBuffs: [],
@@ -1148,24 +1611,31 @@ function advanceOnboardingStep(
 
 function grantBonusToolCharge(tools: Record<ToolId, ToolState>): {
   tools: Record<ToolId, ToolState>;
-  grantedToolId: ToolId;
+  grantedToolId: ToolId | null;
 } {
   const nextTools: Record<ToolId, ToolState> = {
     dnd: { ...tools.dnd },
     quick_template: { ...tools.quick_template },
   };
-  const preferQuick =
-    nextTools.quick_template.charges <= nextTools.dnd.charges &&
-    nextTools.quick_template.charges < nextTools.quick_template.maxCharges;
-  const chosen: ToolId = preferQuick
-    ? 'quick_template'
-    : nextTools.dnd.charges < nextTools.dnd.maxCharges
-      ? 'dnd'
-      : 'quick_template';
-  nextTools[chosen].charges = Math.min(
-    nextTools[chosen].maxCharges,
-    nextTools[chosen].charges + 1
-  );
+  const quickEarnable = getToolEarnableCharges(nextTools.quick_template) > 0;
+  const dndEarnable = getToolEarnableCharges(nextTools.dnd) > 0;
+
+  let chosen: ToolId | null = null;
+  if (
+    quickEarnable &&
+    (!dndEarnable || nextTools.quick_template.charges <= nextTools.dnd.charges)
+  ) {
+    chosen = 'quick_template';
+  } else if (dndEarnable) {
+    chosen = 'dnd';
+  }
+
+  if (chosen) {
+    nextTools[chosen].charges += 1;
+    if (getToolEarnableCharges(nextTools[chosen]) === 0) {
+      nextTools[chosen].streakProgress = 0;
+    }
+  }
   return { tools: nextTools, grantedToolId: chosen };
 }
 
@@ -1175,7 +1645,8 @@ function applyTaskSuccess(
   taskId: string,
   basePoints: number,
   kpiGain: number,
-  events: SimulationEvent[]
+  events: SimulationEvent[],
+  options?: { skipQuickTemplateStreak?: boolean }
 ): SimulationState {
   const newStreak = state.stats.currentStreak + 1;
   const streakBonus = Math.min(140, Math.max(0, newStreak - 1) * 15);
@@ -1193,13 +1664,21 @@ function applyTaskSuccess(
 
   for (const toolId of ['dnd', 'quick_template'] as const) {
     const tool = nextTools[toolId];
-    if (tool.charges < tool.maxCharges) {
+    if (toolId === 'quick_template' && options?.skipQuickTemplateStreak) {
+      if (getToolEarnableCharges(tool) === 0) {
+        tool.streakProgress = 0;
+      }
+      continue;
+    }
+    if (getToolEarnableCharges(tool) > 0) {
       tool.streakProgress += 1;
       if (tool.streakProgress >= tool.streakNeeded) {
         tool.charges += 1;
         tool.streakProgress = 0;
         events.push({ kind: 'tool_earned', toolId });
       }
+    } else {
+      tool.streakProgress = 0;
     }
   }
 
@@ -1221,9 +1700,12 @@ function applyTaskSuccess(
         extraSurprisesCompleted += 1;
         const granted = grantBonusToolCharge(nextTools);
         nextTools = granted.tools;
+        if (granted.grantedToolId === null) {
+          extraScore += 150;
+        }
         events.push({
           kind: 'bounty_completed',
-          rewardScore: buff.rewardScore,
+          rewardScore: buff.rewardScore + (granted.grantedToolId === null ? 150 : 0),
           rewardKpi: buff.rewardKpi,
           grantedToolId: granted.grantedToolId,
         });
@@ -1281,7 +1763,7 @@ function triggerScheduledSurprise(
     case 'coffee_run': {
       const title = 'Mid-Shift Coffee Run';
       const body =
-        'Your pod is heading to the espresso bar. Step out for a quick reset (+10 KPI & Coffee Boost) or keep grinding (+250 pts & +1 Quick Template)?';
+        'Your pod is heading to the espresso bar. Step out for a quick reset (+8 KPI & Coffee Boost) or keep grinding (+250 pts & +1 Tool Charge)?';
       events.push({ kind: 'surprise_triggered', surpriseKind: 'coffee_run', title, body });
       return {
         ...state,
@@ -1338,7 +1820,7 @@ function triggerScheduledSurprise(
     case 'spot_check_bounty': {
       const title = 'Executive Spot-Check Bounty';
       const body =
-        'Optional 45s sprint: complete any 2 tasks for +400 pts, +10 KPI, and +1 Tool Charge (zero penalty if missed).';
+        'Optional 45s sprint: complete any 2 tasks for +400 pts, +8 KPI, and +1 Tool Charge (zero penalty if missed).';
       events.push({
         kind: 'surprise_triggered',
         surpriseKind: 'spot_check_bounty',
@@ -1357,7 +1839,7 @@ function triggerScheduledSurprise(
             targetCount: 2,
             completedCount: 0,
             rewardScore: 400,
-            rewardKpi: 10,
+            rewardKpi: 8,
           },
         ],
       };
@@ -1475,7 +1957,8 @@ export function tickSimulation(
     }
     const isHeavy =
       (task.app === 'mail' && task.importance === 'high') ||
-      (task.app === 'chat' && task.kind === 'cross_app');
+      (task.app === 'chat' && task.kind === 'cross_app') ||
+      (task.app === 'calendar' && task.priority === 'vip');
     const penalty = isHeavy ? 9 : 7;
     nextKpi = clampKpi(nextKpi - penalty);
     nextStats = {
@@ -1548,6 +2031,70 @@ export function tickSimulation(
   }
 
   if (nextState.onboardingStep === 'done') {
+    // Mid-shift standing Exec Holds on Analyst+
+    if (
+      nextState.difficulty !== 'intern' &&
+      nextState.calendarEscalationStage < CALENDAR_ESCALATION_THRESHOLDS.length
+    ) {
+      let stage = nextState.calendarEscalationStage;
+      let board = nextState.calendarBoard;
+      const pendingCals = nextState.tasks.filter(
+        (t): t is CalendarTask => t.app === 'calendar' && t.status === 'pending'
+      );
+      let boardChanged = false;
+      while (
+        stage < CALENDAR_ESCALATION_THRESHOLDS.length &&
+        nextState.shiftMinutes >= CALENDAR_ESCALATION_THRESHOLDS[stage]!
+      ) {
+        const holdsToAdd = nextState.difficulty === 'analyst' ? 1 : 2;
+        for (let h = 0; h < holdsToAdd; h += 1) {
+          if (countOccupiedCells(board) >= 26) {
+            break;
+          }
+          const emptySlots: CellOffset[] = [];
+          for (let row = 0; row < CALENDAR_HOURS; row += 1) {
+            for (let col = 0; col < CALENDAR_DAYS; col += 1) {
+              if (!board[row]?.[col]) {
+                emptySlots.push({ col, row });
+              }
+            }
+          }
+          const shuffledSlots = shuffleWithRng(emptySlots, rng);
+          for (const slot of shuffledSlots) {
+            const candidate = cloneCalendarBoard(board);
+            const r = candidate[slot.row];
+            if (!r) {
+              continue;
+            }
+            r[slot.col] = {
+              id: `exec-hold-${stage}-${h}-${slot.col}-${slot.row}`,
+              title: 'Exec Hold',
+              organizer: 'David Park',
+              color: 'slate',
+              fixed: true,
+              groupId: `exec-hold-${stage}-${h}`,
+            };
+            const allPlaceable = pendingCals.every((cal) =>
+              hasAnyValidPlacement(candidate, cal)
+            );
+            if (allPlaceable) {
+              board = candidate;
+              boardChanged = true;
+              break;
+            }
+          }
+        }
+        stage += 1;
+      }
+      if (stage !== nextState.calendarEscalationStage || boardChanged) {
+        nextState = {
+          ...nextState,
+          calendarBoard: board,
+          calendarEscalationStage: stage,
+        };
+      }
+    }
+
     if (!isSpawnPausedByBuffs(nextState.activeBuffs)) {
       const nextSpawnCooldown = nextState.spawnCooldownSec - dt;
       if (nextSpawnCooldown <= 0) {
@@ -1641,7 +2188,8 @@ export function tickSimulation(
 export function completeMailTask(
   state: SimulationState,
   taskId: string,
-  metrics: MailCompletionMetrics
+  metrics: MailCompletionMetrics,
+  options?: { fromQuickTemplate?: boolean }
 ): SimulationStepResult {
   if (state.phase !== 'active') {
     return { state, events: [] };
@@ -1681,6 +2229,7 @@ export function completeMailTask(
     return { state: nextState, events };
   }
 
+  const fromQuickTemplate = Boolean(options?.fromQuickTemplate);
   const safeWpm = Math.max(0, Math.round(metrics.wpm));
   const safeChars = Math.max(0, Math.round(metrics.charsTyped));
   const safeTypos = Math.max(0, Math.round(metrics.typos));
@@ -1694,7 +2243,7 @@ export function completeMailTask(
       : target.importance === 'high'
         ? 175
         : 135;
-  const speedBonus = Math.min(80, Math.round(safeWpm * 0.7));
+  const speedBonus = fromQuickTemplate ? 40 : Math.min(80, Math.round(safeWpm * 0.7));
   const accuracyBonus = accuracyRatio >= 0.98 ? 40 : accuracyRatio >= 0.92 ? 20 : 0;
   const baseKpiGain =
     target.mailKind === 'quick'
@@ -1714,8 +2263,10 @@ export function completeMailTask(
       emailsSent: state.stats.emailsSent + 1,
       totalCharsTyped: state.stats.totalCharsTyped + safeChars,
       totalTypos: state.stats.totalTypos + safeTypos,
-      peakWpm: Math.max(state.stats.peakWpm, safeWpm),
-      currentWpmSamples: [...state.stats.currentWpmSamples, safeWpm],
+      peakWpm: fromQuickTemplate ? state.stats.peakWpm : Math.max(state.stats.peakWpm, safeWpm),
+      currentWpmSamples: fromQuickTemplate
+        ? state.stats.currentWpmSamples
+        : [...state.stats.currentWpmSamples, safeWpm],
     },
   };
 
@@ -1725,7 +2276,8 @@ export function completeMailTask(
     taskId,
     basePoints + speedBonus + accuracyBonus,
     kpiGain,
-    events
+    events,
+    { skipQuickTemplateStreak: fromQuickTemplate }
   );
 
   if (nextState.onboardingStep === 'mail_intro' && taskId.startsWith('onboard-')) {
@@ -1816,8 +2368,61 @@ export function fixSheetCell(
   const defectIndex = target.defects.findIndex(
     (d) => !d.fixed && d.rowIndex === rowIndex && d.colKey === colKey
   );
+
+  const applySheetPenalty = (penalty: number, reason: string): SheetFixResult => {
+    if (target.guided) {
+      return {
+        state,
+        accepted: false,
+        completed: false,
+        reason,
+        kpiDelta: 0,
+        events: [],
+      };
+    }
+    const nextKpi = clampKpi(state.kpiScore - penalty);
+    const kpiDelta = Math.round((nextKpi - state.kpiScore) * 100) / 100;
+    const events: SimulationEvent[] = [
+      {
+        kind: 'audit_mistake',
+        taskId,
+        app: 'sheets',
+        reason,
+        kpiDelta,
+      },
+    ];
+    let nextState: SimulationState = {
+      ...state,
+      kpiScore: nextKpi,
+      tasks: state.tasks.map((t) =>
+        t.id === taskId && t.app === 'sheets'
+          ? { ...t, auditErrors: t.auditErrors + 1 }
+          : t
+      ),
+    };
+    nextState = finalizeIfTerminated(
+      nextState,
+      'Repeated Sheets 365 audit errors dropped shift KPI to zero.',
+      events
+    );
+    return {
+      state: nextState,
+      accepted: false,
+      completed: false,
+      reason,
+      kpiDelta,
+      events,
+    };
+  };
+
   if (defectIndex === -1) {
-    return { state, accepted: false, completed: false, events: [] };
+    const healthyPenalty = state.difficulty === 'intern' ? 2 : 3;
+    return applySheetPenalty(
+      healthyPenalty,
+      target.guided
+        ? 'Focus on the highlighted defect cell for the Day 1 walkthrough.'
+        : `Healthy cell edited — no error in that cell (-${healthyPenalty} KPI).`
+    );
   }
 
   const defect = target.defects[defectIndex]!;
@@ -1827,7 +2432,13 @@ export function fixSheetCell(
     normalizeComparableValue(enteredValue) === normalizeComparableValue(defect.expectedValue);
 
   if (!isFlagShortcut && !matchesExpected) {
-    return { state, accepted: false, completed: false, events: [] };
+    const wrongFixPenalty = state.difficulty === 'intern' ? 1.5 : 2.5;
+    return applySheetPenalty(
+      wrongFixPenalty,
+      target.guided
+        ? 'Incorrect value — verify the sum and try again.'
+        : `#AUDIT_ERR! Submitted fix does not reconcile this cell (-${wrongFixPenalty} KPI).`
+    );
   }
 
   const displayValue = defect.resolvedDisplayValue ?? defect.expectedValue;
@@ -1837,12 +2448,17 @@ export function fixSheetCell(
   const updatedRows = target.rows.map((row, idx) =>
     idx === rowIndex ? { ...row, [colKey]: displayValue } : row
   );
+  const updatedCellFormulas = target.cellFormulas ? { ...target.cellFormulas } : undefined;
+  if (updatedCellFormulas && defect.auditKind === 'formula_pick') {
+    updatedCellFormulas[`${rowIndex}:${colKey}`] = String(defect.expectedValue);
+  }
   const allFixed = updatedDefects.every((d) => d.fixed);
 
   const updatedTask: SheetTask = {
     ...target,
     rows: updatedRows,
     defects: updatedDefects,
+    cellFormulas: updatedCellFormulas,
     status: allFixed ? 'completed' : 'pending',
   };
 
@@ -1860,7 +2476,17 @@ export function fixSheetCell(
         sheetsAudited: nextState.stats.sheetsAudited + 1,
       },
     };
-    nextState = applyTaskSuccess(nextState, 'sheets', taskId, 190, 7, events);
+    const basePoints = 190 + 55 * Math.max(0, updatedDefects.length - 1);
+    const cleanBonusPts = updatedTask.auditErrors === 0 ? 40 : 0;
+    const cleanBonusKpi = updatedTask.auditErrors === 0 ? 1 : 0;
+    nextState = applyTaskSuccess(
+      nextState,
+      'sheets',
+      taskId,
+      basePoints + cleanBonusPts,
+      6 + cleanBonusKpi,
+      events
+    );
     if (nextState.onboardingStep === 'sheets_intro' && taskId.startsWith('onboard-')) {
       nextState = advanceOnboardingStep(nextState, events);
     }
@@ -1873,8 +2499,11 @@ export function flagSheetAnomaly(
   state: SimulationState,
   taskId: string,
   rowIndex: number,
-  colKey: string
+  _colKey: string
 ): SheetFixResult {
+  if (state.phase !== 'active') {
+    return { state, accepted: false, completed: false, events: [] };
+  }
   const target = state.tasks.find(
     (t): t is SheetTask => t.id === taskId && t.app === 'sheets' && t.status === 'pending'
   );
@@ -1882,12 +2511,58 @@ export function flagSheetAnomaly(
     return { state, accepted: false, completed: false, events: [] };
   }
   const defect = target.defects.find(
-    (d) => !d.fixed && d.rowIndex === rowIndex && d.colKey === colKey
+    (d) => !d.fixed && d.auditKind === 'flag_anomaly' && d.rowIndex === rowIndex
   );
-  if (!defect || defect.auditKind !== 'flag_anomaly') {
-    return { state, accepted: false, completed: false, events: [] };
+  if (defect) {
+    return fixSheetCell(state, taskId, defect.rowIndex, defect.colKey, 'FLAG');
   }
-  return fixSheetCell(state, taskId, rowIndex, colKey, 'FLAG');
+
+  if (target.guided) {
+    return {
+      state,
+      accepted: false,
+      completed: false,
+      reason: 'No policy anomaly on this row.',
+      kpiDelta: 0,
+      events: [],
+    };
+  }
+
+  const penalty = state.difficulty === 'intern' ? 2 : 3;
+  const nextKpi = clampKpi(state.kpiScore - penalty);
+  const kpiDelta = Math.round((nextKpi - state.kpiScore) * 100) / 100;
+  const reason = `False anomaly flag on a compliant row (-${penalty} KPI).`;
+  const events: SimulationEvent[] = [
+    {
+      kind: 'audit_mistake',
+      taskId,
+      app: 'sheets',
+      reason,
+      kpiDelta,
+    },
+  ];
+  let nextState: SimulationState = {
+    ...state,
+    kpiScore: nextKpi,
+    tasks: state.tasks.map((t) =>
+      t.id === taskId && t.app === 'sheets'
+        ? { ...t, auditErrors: t.auditErrors + 1 }
+        : t
+    ),
+  };
+  nextState = finalizeIfTerminated(
+    nextState,
+    'Repeated false anomaly flags dropped shift KPI to zero.',
+    events
+  );
+  return {
+    state: nextState,
+    accepted: false,
+    completed: false,
+    reason,
+    kpiDelta,
+    events,
+  };
 }
 
 export function placeCalendarPiece(
@@ -1923,7 +2598,7 @@ export function placeCalendarPiece(
     };
   }
 
-  const effectiveRotation = rotation ?? target.rotation;
+  const effectiveRotation = target.rotationLocked ? target.rotation : (rotation ?? target.rotation);
   const validation = validateCalendarPiecePlacement(
     state.calendarBoard,
     target,
@@ -1932,11 +2607,52 @@ export function placeCalendarPiece(
     effectiveRotation
   );
   if (!validation.valid) {
+    const isOnboardingCal =
+      state.onboardingStep === 'calendar_intro' && taskId.startsWith('onboard-');
+    if (validation.outOfBounds || isOnboardingCal) {
+      return {
+        state,
+        accepted: false,
+        reason: validation.reason,
+        kpiDelta: 0,
+        events: [],
+        linesCleared: 0,
+        clearedRows: [],
+        clearedCols: [],
+      };
+    }
+
+    const penalty = state.difficulty === 'intern' ? 1.5 : 2.5;
+    const nextKpi = clampKpi(state.kpiScore - penalty);
+    const kpiDelta = Math.round((nextKpi - state.kpiScore) * 100) / 100;
+    const reason = validation.reason ?? 'Invalid meeting slot.';
+    const events: SimulationEvent[] = [
+      {
+        kind: 'calendar_invalid_placement',
+        taskId,
+        reason,
+        kpiDelta,
+      },
+    ];
+    let nextState: SimulationState = {
+      ...state,
+      kpiScore: nextKpi,
+      stats: {
+        ...state.stats,
+        currentStreak: 0,
+      },
+    };
+    nextState = finalizeIfTerminated(
+      nextState,
+      'Repeated calendar scheduling conflicts dropped shift KPI to zero.',
+      events
+    );
     return {
-      state,
+      state: nextState,
       accepted: false,
-      reason: validation.reason,
-      events: [],
+      reason,
+      kpiDelta,
+      events,
       linesCleared: 0,
       clearedRows: [],
       clearedCols: [],
@@ -1983,6 +2699,7 @@ export function placeCalendarPiece(
     ...state,
     calendarBoard: nextBoard,
     heldCalendarTaskId: state.heldCalendarTaskId === taskId ? null : state.heldCalendarTaskId,
+    calendarHoldLocked: false,
     tasks: state.tasks.map((t) =>
       t.id === taskId ? { ...t, rotation: effectiveRotation, status: 'completed' } : t
     ),
@@ -1993,11 +2710,29 @@ export function placeCalendarPiece(
     },
   };
 
-  nextState = applyTaskSuccess(nextState, 'calendar', taskId, 160, 5.5, events);
+  const baseCalPts = target.priority === 'vip' ? 190 : 140;
+  const baseCalKpi = target.priority === 'vip' ? 6.0 : 4.5;
+  nextState = applyTaskSuccess(nextState, 'calendar', taskId, baseCalPts, baseCalKpi, events);
 
   if (linesCleared > 0) {
-    const baseLinePoints = linesCleared === 1 ? 280 : linesCleared === 2 ? 650 : 1100;
-    const bonusKpi = linesCleared === 1 ? 5 : linesCleared === 2 ? 10 : 15;
+    let baseLinePoints: number;
+    let bonusKpi: number;
+    if (linesCleared === 1) {
+      if (validation.clearedCols.length === 1) {
+        baseLinePoints = 320;
+        bonusKpi = 5.5;
+      } else {
+        baseLinePoints = 180;
+        bonusKpi = 3;
+      }
+    } else if (linesCleared === 2) {
+      baseLinePoints = 480;
+      bonusKpi = 7;
+    } else {
+      baseLinePoints = 800;
+      bonusKpi = 10;
+    }
+
     const multiplier = getActiveScoreMultiplier(nextState.activeBuffs);
     const bonusPoints = Math.round(baseLinePoints * multiplier);
     const kpiAfter = clampKpi(nextState.kpiScore + bonusKpi);
@@ -2022,23 +2757,57 @@ export function placeCalendarPiece(
     });
   }
 
-  let autoArchivedCol: number | undefined;
-  if (countOccupiedCells(nextState.calendarBoard) >= AUTO_ARCHIVE_OCCUPANCY_THRESHOLD) {
-    const pendingCalendars = nextState.tasks.filter(
-      (t): t is CalendarTask => t.app === 'calendar' && t.status === 'pending'
-    );
-    const blocked = pendingCalendars.some((cal) => !hasAnyValidPlacement(nextState.calendarBoard, cal));
-    if (blocked) {
-      const archived = autoArchiveFullestDayColumn(nextState.calendarBoard);
-      autoArchivedCol = archived.archivedCol;
-      nextState = {
-        ...nextState,
-        calendarBoard: archived.board,
-      };
+  // Emergency Overbook Purge if ANY pending calendar invite became unplaceable
+  const pendingCalendars = nextState.tasks.filter(
+    (t): t is CalendarTask => t.app === 'calendar' && t.status === 'pending'
+  );
+  const archivedCols: number[] = [];
+  let purgeBoard = nextState.calendarBoard;
+  for (let guard = 0; guard < CALENDAR_DAYS; guard += 1) {
+    const blocked = pendingCalendars.filter((cal) => !hasAnyValidPlacement(purgeBoard, cal));
+    if (blocked.length === 0) {
+      break;
     }
+    const archived = pickBestColumnToClear(purgeBoard, blocked);
+    if (archived.archivedCol === undefined) {
+      break;
+    }
+    purgeBoard = archived.board;
+    archivedCols.push(archived.archivedCol);
   }
 
-  if (nextState.onboardingStep === 'calendar_intro' && taskId.startsWith('onboard-')) {
+  if (archivedCols.length > 0) {
+    const isOnboardingCal =
+      state.onboardingStep === 'calendar_intro' && taskId.startsWith('onboard-');
+    const purgePenalty = isOnboardingCal ? 0 : state.difficulty === 'intern' ? 3 : 6;
+    const kpiAfterPurge = clampKpi(nextState.kpiScore - purgePenalty);
+    const purgeKpiDelta = Math.round((kpiAfterPurge - nextState.kpiScore) * 100) / 100;
+    nextState = {
+      ...nextState,
+      calendarBoard: purgeBoard,
+      kpiScore: kpiAfterPurge,
+      stats: {
+        ...nextState.stats,
+        currentStreak: purgePenalty > 0 ? 0 : nextState.stats.currentStreak,
+      },
+    };
+    events.push({
+      kind: 'calendar_overbook_purge',
+      archivedCols,
+      kpiDelta: purgeKpiDelta,
+    });
+    nextState = finalizeIfTerminated(
+      nextState,
+      'Emergency calendar overbook purge exhausted shift KPI.',
+      events
+    );
+  }
+
+  if (
+    nextState.phase === 'active' &&
+    nextState.onboardingStep === 'calendar_intro' &&
+    taskId.startsWith('onboard-')
+  ) {
     nextState = advanceOnboardingStep(nextState, events);
   }
 
@@ -2049,7 +2818,8 @@ export function placeCalendarPiece(
     linesCleared,
     clearedRows: validation.clearedRows,
     clearedCols: validation.clearedCols,
-    autoArchivedCol,
+    autoArchivedCol: archivedCols[0],
+    autoArchivedCols: archivedCols.length > 0 ? archivedCols : undefined,
   };
 }
 
@@ -2060,7 +2830,7 @@ export function rotateCalendarTask(state: SimulationState, taskId: string): Simu
   const target = state.tasks.find(
     (t): t is CalendarTask => t.id === taskId && t.app === 'calendar' && t.status === 'pending'
   );
-  if (!target) {
+  if (!target || target.rotationLocked) {
     return { state, events: [] };
   }
   const nextRotation = ((target.rotation + 1) % 4) as CalendarRotation;
@@ -2093,26 +2863,15 @@ export function toggleHoldCalendarTask(
   const target = state.tasks.find(
     (t): t is CalendarTask => t.id === taskId && t.app === 'calendar' && t.status === 'pending'
   );
-  if (!target) {
+  if (!target || target.priority === 'vip' || state.calendarHoldLocked) {
     return { state, events: [], heldTaskId: state.heldCalendarTaskId, changed: false };
   }
-
-  const updatedTasks = state.tasks.map((t): OfficeTask => {
-    if (t.id !== taskId || t.app !== 'calendar' || t.holdBonusUsed) {
-      return t;
-    }
-    return {
-      ...t,
-      dueAtMin: Math.min(SHIFT_DURATION_MINUTES + 15, t.dueAtMin + 15),
-      holdBonusUsed: true,
-    };
-  });
 
   return {
     state: {
       ...state,
-      tasks: updatedTasks,
       heldCalendarTaskId: taskId,
+      calendarHoldLocked: true,
     },
     events: [],
     heldTaskId: taskId,
@@ -2136,9 +2895,30 @@ export function resolveChatTriage(
     return { state, accepted: false, events: [] };
   }
 
-  const option = target.replies.find((r) => r.id === replyId);
+  const isFollowUpStage = Boolean(target.followUp?.triggered);
+  const activeOptions = isFollowUpStage ? target.followUp!.replies : target.replies;
+  const option = activeOptions.find((r) => r.id === replyId);
   if (!option) {
     return { state, accepted: false, events: [] };
+  }
+
+  // Trigger 2-step pushback if first reply is optimal and followUp is armed
+  if (!isFollowUpStage && option.quality === 'optimal' && target.followUp && !target.followUp.triggered) {
+    const nextState: SimulationState = {
+      ...state,
+      tasks: state.tasks.map((t) =>
+        t.id === taskId && t.app === 'chat'
+          ? {
+              ...t,
+              resolvedReply: option.text,
+              followUpMessage: option.responseText,
+              dueAtMin: Math.min(SHIFT_DURATION_MINUTES + 15, t.dueAtMin + 18),
+              followUp: t.followUp ? { ...t.followUp, triggered: true } : undefined,
+            }
+          : t
+      ),
+    };
+    return { state: nextState, accepted: true, quality: 'optimal', events: [] };
   }
 
   const events: SimulationEvent[] = [];
@@ -2161,11 +2941,13 @@ export function resolveChatTriage(
   };
 
   if (option.quality === 'optimal') {
-    nextState = applyTaskSuccess(nextState, 'chat', taskId, 150, 6, events);
+    const basePoints = 165 + (isFollowUpStage ? 75 : 0);
+    nextState = applyTaskSuccess(nextState, 'chat', taskId, basePoints, 5.5, events);
   } else if (option.quality === 'neutral') {
     const multiplier = getActiveScoreMultiplier(nextState.activeBuffs);
-    const pts = Math.round(70 * multiplier);
-    const nextKpi = clampKpi(nextState.kpiScore + 2.5);
+    const modifierMultiplier = SHIFT_MODIFIER_CONFIG[nextState.modifier].scoreMultiplier;
+    const pts = Math.round(55 * multiplier * modifierMultiplier);
+    const nextKpi = clampKpi(nextState.kpiScore + 1);
     events.push({
       kind: 'task_completed',
       taskId,
@@ -2183,20 +2965,22 @@ export function resolveChatTriage(
       },
     };
   } else {
-    const nextKpi = clampKpi(nextState.kpiScore - 5);
+    const blunderPenalty = state.difficulty === 'intern' ? 4 : 6;
+    const nextKpi = clampKpi(nextState.kpiScore - blunderPenalty);
+    const kpiDelta = Math.round((nextKpi - nextState.kpiScore) * 100) / 100;
     events.push({
       kind: 'task_completed',
       taskId,
       app: 'chat',
       pointsDelta: 0,
-      kpiDelta: Math.round((nextKpi - nextState.kpiScore) * 100) / 100,
+      kpiDelta,
     });
     nextState = {
       ...nextState,
       kpiScore: nextKpi,
       stats: {
         ...nextState.stats,
-        tasksCompleted: nextState.stats.tasksCompleted + 1,
+        tasksMissed: nextState.stats.tasksMissed + 1,
         currentStreak: 0,
       },
     };
@@ -2229,8 +3013,62 @@ export function resolveChatCrossApp(
     return { state, accepted: false, events: [] };
   }
 
-  if (normalizeComparableValue(submittedValue) !== normalizeComparableValue(target.expectedValue)) {
-    return { state, accepted: false, events: [] };
+  const normalizedSubmitted = normalizeComparableValue(submittedValue);
+  const acceptedValues = [target.expectedValue, ...(target.acceptedAliases ?? [])];
+  const isMatch = acceptedValues.some(
+    (expected) => normalizeComparableValue(expected) === normalizedSubmitted
+  );
+
+  if (!isMatch) {
+    if (target.kind === 'onboarding') {
+      return {
+        state,
+        accepted: false,
+        reason: 'Check the verified Q3 APAC Revenue Total in Q3_APAC_Summary.xlsx.',
+        kpiDelta: 0,
+        events: [],
+      };
+    }
+
+    const isStale =
+      typeof target.staleExpectedValue === 'string' &&
+      normalizeComparableValue(target.staleExpectedValue) === normalizedSubmitted;
+    const penalty = state.difficulty === 'intern' ? 1.5 : 3;
+    const nextKpi = clampKpi(state.kpiScore - penalty);
+    const kpiDelta = Math.round((nextKpi - state.kpiScore) * 100) / 100;
+    const reason = isStale
+      ? `That is the unaudited/stale figure — audit the sheet defect first (-${penalty} KPI).`
+      : `Submitted figure does not match Sheets 365 (-${penalty} KPI).`;
+    const events: SimulationEvent[] = [
+      {
+        kind: 'audit_mistake',
+        taskId,
+        app: 'chat',
+        reason,
+        kpiDelta,
+      },
+    ];
+    let nextState: SimulationState = {
+      ...state,
+      kpiScore: nextKpi,
+      tasks: state.tasks.map((t) =>
+        t.id === taskId && t.app === 'chat'
+          ? { ...t, wrongAttempts: (t.wrongAttempts ?? 0) + 1 }
+          : t
+      ),
+    };
+    nextState = finalizeIfTerminated(
+      nextState,
+      'Repeated inaccurate WorkChat figures dropped shift KPI to zero.',
+      events
+    );
+    return {
+      state: nextState,
+      accepted: false,
+      reason,
+      kpiDelta,
+      events,
+    };
   }
 
   const events: SimulationEvent[] = [];
@@ -2253,7 +3091,17 @@ export function resolveChatCrossApp(
     },
   };
 
-  nextState = applyTaskSuccess(nextState, 'chat', taskId, 210, 7.5, events);
+  const firstTry = (target.wrongAttempts ?? 0) === 0;
+  const bonusPts = firstTry ? 40 : 0;
+  const bonusKpi = firstTry ? 1 : 0;
+  nextState = applyTaskSuccess(
+    nextState,
+    'chat',
+    taskId,
+    210 + bonusPts,
+    6.5 + bonusKpi,
+    events
+  );
 
   if (nextState.onboardingStep === 'chat_intro' && taskId.startsWith('onboard-')) {
     nextState = advanceOnboardingStep(nextState, events);
@@ -2295,75 +3143,167 @@ export function resolveSlideElement(
     };
   }
 
-  const elementIndex = target.elements.findIndex(
-    (el) => el.id === elementId && el.interactive && !el.resolved
-  );
+  const elementIndex = target.elements.findIndex((el) => el.id === elementId);
   if (elementIndex === -1) {
     return {
       state,
       events: [],
       accepted: false,
       completed: false,
-      reason: 'Slide element is already resolved or not editable.',
+      reason: 'Slide element not found.',
     };
   }
 
   const element = target.elements[elementIndex]!;
+  const isActiveDefect = element.interactive && !element.resolved;
+  const isOnboarding = Boolean(target.isOnboarding);
+  const vpPenalty = state.difficulty === 'vp' ? 4 : 3;
+  const snapTolerance = SLIDE_SNAP_TOLERANCE_BY_DIFFICULTY[state.difficulty];
+
+  const applySlideMistake = (
+    penalty: number,
+    resetStreak: boolean,
+    reason: string
+  ): SlideFixResult => {
+    if (isOnboarding) {
+      return {
+        state,
+        events: [],
+        accepted: false,
+        completed: false,
+        reason,
+        kpiDelta: 0,
+        mistakePenalty: false,
+      };
+    }
+    const nextKpi = clampKpi(state.kpiScore - penalty);
+    const kpiDelta = Math.round((nextKpi - state.kpiScore) * 100) / 100;
+    const events: SimulationEvent[] = [
+      {
+        kind: 'audit_mistake',
+        taskId,
+        app: 'slides',
+        reason,
+        kpiDelta,
+      },
+    ];
+    let nextState: SimulationState = {
+      ...state,
+      kpiScore: nextKpi,
+      tasks: state.tasks.map((t) =>
+        t.id === taskId && t.app === 'slides' ? { ...t, mistakes: t.mistakes + 1 } : t
+      ),
+      stats: {
+        ...state.stats,
+        currentStreak: resetStreak ? 0 : state.stats.currentStreak,
+      },
+    };
+    nextState = finalizeIfTerminated(
+      nextState,
+      'Repeated Slides 365 QA mistakes dropped shift KPI to zero.',
+      events
+    );
+    return {
+      state: nextState,
+      events,
+      accepted: false,
+      completed: false,
+      reason,
+      kpiDelta,
+      mistakePenalty: true,
+    };
+  };
+
   let resolvedElement = element;
 
   if (payload.kind === 'align') {
-    if (
-      element.issueKind !== 'align_element' ||
-      typeof element.targetX !== 'number' ||
-      typeof element.targetY !== 'number' ||
-      !Number.isFinite(payload.x) ||
-      !Number.isFinite(payload.y)
-    ) {
+    if (!Number.isFinite(payload.x) || !Number.isFinite(payload.y)) {
       return {
         state,
         events: [],
         accepted: false,
         completed: false,
-        reason: 'Align closer to the pink Smart Guides.',
+        reason: 'Invalid slide coordinates.',
       };
     }
-    const withinX = Math.abs(payload.x - element.targetX) <= SLIDE_SNAP_TOLERANCE_PX;
-    const withinY = Math.abs(payload.y - element.targetY) <= SLIDE_SNAP_TOLERANCE_PX;
-    if (!withinX || !withinY) {
+
+    if (!isActiveDefect || element.issueKind !== 'align_element') {
+      const movedDist = Math.hypot(payload.x - element.x, payload.y - element.y);
+      if (movedDist >= 18) {
+        return applySlideMistake(
+          2,
+          true,
+          'Dragged an already-aligned element off-grid (-2 KPI).'
+        );
+      }
       return {
         state,
         events: [],
         accepted: false,
         completed: false,
-        reason: 'Align closer to the pink Smart Guides.',
+        kpiDelta: 0,
       };
     }
-    resolvedElement = {
-      ...element,
-      x: element.targetX,
-      y: element.targetY,
-      resolved: true,
-    };
+
+    if (typeof element.targetX !== 'number' || typeof element.targetY !== 'number') {
+      return {
+        state,
+        events: [],
+        accepted: false,
+        completed: false,
+        reason: 'Align closer to the sibling Smart Guides.',
+      };
+    }
+
+    const dxTarget = Math.abs(payload.x - element.targetX);
+    const dyTarget = Math.abs(payload.y - element.targetY);
+    if (dxTarget <= snapTolerance && dyTarget <= snapTolerance) {
+      resolvedElement = {
+        ...element,
+        x: element.targetX,
+        y: element.targetY,
+        resolved: true,
+      };
+    } else {
+      const movedFromStart = Math.hypot(payload.x - element.x, payload.y - element.y);
+      const outsideBy = Math.max(dxTarget - snapTolerance, dyTarget - snapTolerance);
+      if (movedFromStart >= 12 && outsideBy >= 12) {
+        const alignPenalty = state.difficulty === 'vp' ? 2 : 1.5;
+        return applySlideMistake(
+          alignPenalty,
+          false,
+          `Misaligned drop — snap cleanly to the Smart Guides (-${alignPenalty} KPI).`
+        );
+      }
+      return {
+        state,
+        events: [],
+        accepted: false,
+        completed: false,
+        reason: 'Align closer to the sibling Smart Guides.',
+        kpiDelta: 0,
+      };
+    }
   } else if (payload.kind === 'insert_chart') {
-    if (element.issueKind !== 'insert_chart' || !element.chartOptions) {
-      return {
-        state,
-        events: [],
-        accepted: false,
-        completed: false,
-        reason: 'That chart does not match the slide topic.',
-      };
+    if (!isActiveDefect || element.issueKind !== 'insert_chart' || !element.chartOptions) {
+      if (payload.optionId === 'keep_current') {
+        return { state, events: [], accepted: false, completed: false, kpiDelta: 0 };
+      }
+      return applySlideMistake(
+        vpPenalty,
+        true,
+        `Replaced a chart that already matched the slide data (-${vpPenalty} KPI).`
+      );
     }
+
     const option = element.chartOptions.find((opt) => opt.id === payload.optionId);
     if (!option || !option.correct) {
-      return {
-        state,
-        events: [],
-        accepted: false,
-        completed: false,
-        reason: 'That chart does not match the slide topic.',
-      };
+      const detail = option?.mismatchReason
+        ? `Wrong chart: ${option.mismatchReason} (-${vpPenalty} KPI).`
+        : `That chart contradicts the slide KPIs & Speaker Notes (-${vpPenalty} KPI).`;
+      return applySlideMistake(vpPenalty, true, detail);
     }
+
     resolvedElement = {
       ...element,
       kind: 'chart',
@@ -2372,34 +3312,77 @@ export function resolveSlideElement(
       chartVisual: option.visual,
       resolved: true,
     };
-  } else {
+  } else if (payload.kind === 'flag_word') {
+    const clickedToken = normalizeWordToken(payload.word);
+    const expectedTypo = element.typoWord ? normalizeWordToken(element.typoWord) : '';
     if (
-      element.issueKind !== 'fix_typo' ||
-      typeof element.correctWord !== 'string' ||
-      typeof element.typoWord !== 'string'
+      isActiveDefect &&
+      element.issueKind === 'fix_typo' &&
+      expectedTypo.length > 0 &&
+      clickedToken === expectedTypo
     ) {
       return {
         state,
         events: [],
-        accepted: false,
+        accepted: true,
         completed: false,
-        reason: 'Check spelling and try again.',
       };
+    }
+    return applySlideMistake(
+      2,
+      true,
+      'False typo flag — that word is spelled correctly (-2 KPI).'
+    );
+  } else if (payload.kind === 'fix_typo') {
+    if (
+      !isActiveDefect ||
+      element.issueKind !== 'fix_typo' ||
+      typeof element.correctWord !== 'string' ||
+      typeof element.typoWord !== 'string'
+    ) {
+      return applySlideMistake(
+        vpPenalty,
+        true,
+        `No spelling error on that element (-${vpPenalty} KPI).`
+      );
     }
     const normalizedInput = payload.text.trim().toLowerCase();
     const normalizedExpected = element.correctWord.trim().toLowerCase();
     if (normalizedInput !== normalizedExpected) {
-      return {
-        state,
-        events: [],
-        accepted: false,
-        completed: false,
-        reason: 'Check spelling and try again.',
-      };
+      return applySlideMistake(
+        vpPenalty,
+        true,
+        `Incorrect spelling correction (-${vpPenalty} KPI).`
+      );
     }
     resolvedElement = {
       ...element,
-      bodyText: element.bodyText.replace(element.typoWord, element.correctWord),
+      bodyText: element.cleanBodyText ?? element.bodyText.replace(element.typoWord, element.correctWord),
+      resolved: true,
+    };
+  } else {
+    // payload.kind === 'fix_data'
+    if (
+      !isActiveDefect ||
+      element.issueKind !== 'fix_data' ||
+      typeof element.expectedValue !== 'string'
+    ) {
+      return applySlideMistake(
+        vpPenalty,
+        true,
+        `That KPI value already matches the Speaker Notes (-${vpPenalty} KPI).`
+      );
+    }
+    if (!matchesSlideDataValue(payload.value, element.expectedValue)) {
+      return applySlideMistake(
+        vpPenalty,
+        true,
+        `Updated value does not match Speaker Notes (-${vpPenalty} KPI).`
+      );
+    }
+    resolvedElement = {
+      ...element,
+      bodyText: element.cleanBodyText ?? element.expectedValue,
       resolved: true,
     };
   }
@@ -2428,7 +3411,20 @@ export function resolveSlideElement(
         slidesPolished: nextState.stats.slidesPolished + 1,
       },
     };
-    nextState = applyTaskSuccess(nextState, 'slides', taskId, 240, 6, events);
+    const issueCount = Math.max(1, target.totalIssues);
+    const basePoints = issueCount >= 3 ? 210 : issueCount === 2 ? 160 : 140;
+    const baseKpi = issueCount >= 3 ? 6.5 : 5.5;
+    const cleanQa = target.mistakes === 0;
+    const cleanPts = cleanQa ? 45 : 0;
+    const cleanKpi = cleanQa ? 1 : 0;
+    nextState = applyTaskSuccess(
+      nextState,
+      'slides',
+      taskId,
+      basePoints + cleanPts,
+      baseKpi + cleanKpi,
+      events
+    );
     if (nextState.onboardingStep === 'slides_intro' && taskId.startsWith('onboard-')) {
       nextState = advanceOnboardingStep(nextState, events);
     }
@@ -2447,6 +3443,14 @@ export function activateTool(state: SimulationState, toolId: ToolId): ToolActiva
     return { state, activated: false, reason: 'Shift is not active.', events: [] };
   }
   const tool = state.tools[toolId];
+  if (tool.runCap !== null && tool.usesThisRun >= tool.runCap) {
+    return {
+      state,
+      activated: false,
+      reason: `Quick Template shift limit reached (${tool.runCap}/${tool.runCap} used).`,
+      events: [],
+    };
+  }
   if (tool.charges <= 0) {
     return { state, activated: false, reason: 'No charges available.', events: [] };
   }
@@ -2469,6 +3473,7 @@ export function activateTool(state: SimulationState, toolId: ToolId): ToolActiva
           dnd: {
             ...tool,
             charges: tool.charges - 1,
+            usesThisRun: tool.usesThisRun + 1,
             activeRemainingSec: DND_DURATION_SEC,
             cooldownRemainingSec: DND_COOLDOWN_SEC,
           },
@@ -2501,23 +3506,34 @@ export function activateTool(state: SimulationState, toolId: ToolId): ToolActiva
   });
 
   const mostUrgent = pendingMails[0]!;
+  const nextQuickTool: ToolState = {
+    ...tool,
+    charges: tool.charges - 1,
+    usesThisRun: tool.usesThisRun + 1,
+    cooldownRemainingSec: QUICK_TEMPLATE_COOLDOWN_SEC,
+  };
+  if (getToolEarnableCharges(nextQuickTool) === 0) {
+    nextQuickTool.streakProgress = 0;
+  }
+
   const stateWithSpentCharge: SimulationState = {
     ...state,
     tools: {
       ...state.tools,
-      quick_template: {
-        ...tool,
-        charges: tool.charges - 1,
-        cooldownRemainingSec: QUICK_TEMPLATE_COOLDOWN_SEC,
-      },
+      quick_template: nextQuickTool,
     },
   };
 
-  const completed = completeMailTask(stateWithSpentCharge, mostUrgent.id, {
-    wpm: 95,
-    charsTyped: mostUrgent.replyTemplate.length,
-    typos: 0,
-  });
+  const completed = completeMailTask(
+    stateWithSpentCharge,
+    mostUrgent.id,
+    {
+      wpm: 80,
+      charsTyped: mostUrgent.replyTemplate.length,
+      typos: 0,
+    },
+    { fromQuickTemplate: true }
+  );
 
   return {
     state: completed.state,
@@ -2616,10 +3632,10 @@ export function resolveSurprisePrompt(
 
   if (promptKind === 'coffee_run') {
     if (choiceId === 'take_break') {
-      const nextKpi = clampKpi(state.kpiScore + 10);
+      const nextKpi = clampKpi(state.kpiScore + 8);
       const kpiDelta = Math.round((nextKpi - state.kpiScore) * 100) / 100;
       const filteredBuffs = state.activeBuffs.filter((b) => b.kind !== 'coffee_boost');
-      const summary = 'Coffee Boost active! +10 KPI, 15s spawn pause, and 1.5x score for 45s.';
+      const summary = 'Coffee Boost active! +8 KPI, 15s spawn pause, and 1.5x score for 45s.';
       events.push({
         kind: 'surprise_resolved',
         surpriseKind: 'coffee_run',
@@ -2656,14 +3672,41 @@ export function resolveSurprisePrompt(
 
     if (choiceId === 'keep_grinding') {
       const quickTool = state.tools.quick_template;
-      const nextCharges = Math.min(quickTool.maxCharges, quickTool.charges + 1);
-      const summary = 'Kept grinding! +250 pts and +1 Quick Template charge.';
+      const dndTool = state.tools.dnd;
+      let nextTools = state.tools;
+      let pointsDelta = 250;
+      let summary = 'Kept grinding! +250 pts and +1 Quick Template charge.';
+
+      if (getToolEarnableCharges(quickTool) > 0) {
+        const updatedQuick: ToolState = {
+          ...quickTool,
+          charges: quickTool.charges + 1,
+        };
+        if (getToolEarnableCharges(updatedQuick) === 0) {
+          updatedQuick.streakProgress = 0;
+        }
+        nextTools = { ...state.tools, quick_template: updatedQuick };
+      } else if (getToolEarnableCharges(dndTool) > 0) {
+        const updatedDnd: ToolState = {
+          ...dndTool,
+          charges: dndTool.charges + 1,
+        };
+        if (getToolEarnableCharges(updatedDnd) === 0) {
+          updatedDnd.streakProgress = 0;
+        }
+        nextTools = { ...state.tools, dnd: updatedDnd };
+        summary = 'Template shift cap reached — granted +250 pts and +1 Do Not Disturb charge instead.';
+      } else {
+        pointsDelta = 350;
+        summary = 'Template shift cap reached — granted +350 pts bonus instead.';
+      }
+
       events.push({
         kind: 'surprise_resolved',
         surpriseKind: 'coffee_run',
         choiceId,
         summary,
-        pointsDelta: 250,
+        pointsDelta,
         kpiDelta: 0,
       });
       return {
@@ -2674,16 +3717,10 @@ export function resolveSurprisePrompt(
         state: {
           ...state,
           surprisePrompt: { kind: 'none' },
-          tools: {
-            ...state.tools,
-            quick_template: {
-              ...quickTool,
-              charges: nextCharges,
-            },
-          },
+          tools: nextTools,
           stats: {
             ...state.stats,
-            score: state.stats.score + 250,
+            score: state.stats.score + pointsDelta,
             surprisesCompleted: state.stats.surprisesCompleted + 1,
           },
         },

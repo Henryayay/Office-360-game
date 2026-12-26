@@ -2,6 +2,8 @@ export type ShiftPhase = 'lockscreen' | 'active' | 'fired' | 'clocked_out';
 
 export type DifficultyId = 'intern' | 'analyst' | 'manager' | 'vp';
 
+export type ComplexityTier = 1 | 2 | 3;
+
 export interface DifficultyConfig {
   id: DifficultyId;
   displayTitle: string;
@@ -11,6 +13,7 @@ export interface DifficultyConfig {
   backlogThreshold: number;
   kpiDrainPerOverflowTaskPerSec: number;
   slaMultiplier: number;
+  quickTemplateRunCap: number;
   hasOnboarding: boolean;
   hazardChancePerMinute: number;
 }
@@ -33,7 +36,8 @@ export const DIFFICULTY_CONFIG: Record<DifficultyId, DifficultyConfig> = {
     baseSpawnIntervalSec: 28,
     backlogThreshold: 6,
     kpiDrainPerOverflowTaskPerSec: 0.25,
-    slaMultiplier: 1.65,
+    slaMultiplier: 1.6,
+    quickTemplateRunCap: 3,
     hasOnboarding: true,
     hazardChancePerMinute: 0.04,
   },
@@ -43,9 +47,10 @@ export const DIFFICULTY_CONFIG: Record<DifficultyId, DifficultyConfig> = {
     subtitle: 'Balanced 9-to-5 workload with steady cross-app requests',
     shiftRealSeconds: 760,
     baseSpawnIntervalSec: 22,
-    backlogThreshold: 6,
+    backlogThreshold: 5,
     kpiDrainPerOverflowTaskPerSec: 0.38,
-    slaMultiplier: 1.3,
+    slaMultiplier: 1.25,
+    quickTemplateRunCap: 3,
     hasOnboarding: false,
     hazardChancePerMinute: 0.06,
   },
@@ -57,7 +62,8 @@ export const DIFFICULTY_CONFIG: Record<DifficultyId, DifficultyConfig> = {
     baseSpawnIntervalSec: 17,
     backlogThreshold: 5,
     kpiDrainPerOverflowTaskPerSec: 0.55,
-    slaMultiplier: 1.1,
+    slaMultiplier: 1.05,
+    quickTemplateRunCap: 2,
     hasOnboarding: false,
     hazardChancePerMinute: 0.09,
   },
@@ -69,7 +75,8 @@ export const DIFFICULTY_CONFIG: Record<DifficultyId, DifficultyConfig> = {
     baseSpawnIntervalSec: 13.5,
     backlogThreshold: 4,
     kpiDrainPerOverflowTaskPerSec: 0.78,
-    slaMultiplier: 0.95,
+    slaMultiplier: 0.9,
+    quickTemplateRunCap: 1,
     hasOnboarding: false,
     hazardChancePerMinute: 0.12,
   },
@@ -343,7 +350,21 @@ export function formatHourRow(row: number): string {
   return `${hour12}:00 ${suffix}`;
 }
 
-export type PolyominoShapeId = 'D2' | 'I3' | 'I4' | 'O' | 'L' | 'J' | 'T' | 'S' | 'Z';
+export type PolyominoShapeId =
+  | 'D2'
+  | 'I3'
+  | 'I4'
+  | 'O'
+  | 'L'
+  | 'J'
+  | 'T'
+  | 'S'
+  | 'Z'
+  | 'P5'
+  | 'U5'
+  | 'W5';
+
+export type CalendarBufferMode = 'fixed' | 'any';
 
 export type CalendarRotation = 0 | 1 | 2 | 3;
 
@@ -403,6 +424,27 @@ export const POLYOMINO_SHAPES: Record<PolyominoShapeId, readonly CellOffset[]> =
     { col: 1, row: 0 },
     { col: 1, row: 1 },
     { col: 2, row: 1 },
+  ],
+  P5: [
+    { col: 0, row: 0 },
+    { col: 1, row: 0 },
+    { col: 0, row: 1 },
+    { col: 1, row: 1 },
+    { col: 0, row: 2 },
+  ],
+  U5: [
+    { col: 0, row: 0 },
+    { col: 2, row: 0 },
+    { col: 0, row: 1 },
+    { col: 1, row: 1 },
+    { col: 2, row: 1 },
+  ],
+  W5: [
+    { col: 0, row: 0 },
+    { col: 0, row: 1 },
+    { col: 1, row: 1 },
+    { col: 1, row: 2 },
+    { col: 2, row: 2 },
   ],
 };
 
@@ -546,6 +588,8 @@ export interface SheetDefect {
   resolvedDisplayValue?: string | number;
   formulaHint: string;
   issueLabel: string;
+  brokenFormulaDisplay?: string;
+  policyRule?: string;
   fixed: boolean;
 }
 
@@ -555,16 +599,31 @@ export interface SheetReferenceKey {
   value: string;
 }
 
+export interface SheetCrossAppQuery {
+  id: string;
+  label: string;
+  expectedValue: string;
+  acceptedAliases?: string[];
+  staleValue?: string;
+  linkedDefectIndex?: number;
+  minDifficulty?: DifficultyId;
+}
+
 export interface SheetTask {
   id: string;
   app: 'sheets';
   fileName: string;
   sheetTab: string;
   title: string;
+  auditBrief: string;
+  guided?: boolean;
+  auditErrors: number;
   columns: SheetColumn[];
   rows: Record<string, string | number>[];
   defects: SheetDefect[];
   referenceKey?: SheetReferenceKey;
+  crossAppQueries?: SheetCrossAppQuery[];
+  cellFormulas?: Record<string, string>;
   createdAtMin: number;
   dueAtMin: number;
   status: TaskStatus;
@@ -581,6 +640,12 @@ export interface CalendarTask {
   constraintLabel: string;
   allowedDays?: number[];
   allowedHours?: number[];
+  priority?: 'normal' | 'vip';
+  rotationLocked?: boolean;
+  bufferMode?: CalendarBufferMode;
+  conflictOrganizer?: string;
+  constraintChips?: string[];
+  tier?: ComplexityTier;
   createdAtMin: number;
   dueAtMin: number;
   status: TaskStatus;
@@ -596,17 +661,28 @@ export interface ChatReplyOption {
   responseText: string;
 }
 
+export interface ChatFollowUp {
+  message: string;
+  replies: ChatReplyOption[];
+  triggered?: boolean;
+}
+
 export interface ChatTask {
   id: string;
   app: 'chat';
   sender: string;
   senderRole: string;
+  channelLabel?: string;
   kind: 'triage' | 'cross_app' | 'onboarding';
   message: string;
   replies?: ChatReplyOption[];
   expectedValue?: string;
+  acceptedAliases?: string[];
+  staleExpectedValue?: string;
+  wrongAttempts?: number;
   sourceSheetName?: string;
   sourceMetricLabel?: string;
+  followUp?: ChatFollowUp;
   createdAtMin: number;
   dueAtMin: number;
   status: TaskStatus;
@@ -616,9 +692,16 @@ export interface ChatTask {
 
 export const SLIDE_CANVAS_WIDTH = 640;
 export const SLIDE_CANVAS_HEIGHT = 360;
-export const SLIDE_SNAP_TOLERANCE_PX = 20;
+export const SLIDE_SNAP_TOLERANCE_PX = 10;
 
-export type SlideIssueKind = 'align_element' | 'insert_chart' | 'fix_typo';
+export const SLIDE_SNAP_TOLERANCE_BY_DIFFICULTY: Record<DifficultyId, number> = {
+  intern: 12,
+  analyst: 10,
+  manager: 10,
+  vp: 8,
+};
+
+export type SlideIssueKind = 'align_element' | 'insert_chart' | 'fix_typo' | 'fix_data';
 
 export type SlideChartVisual = 'bar_growth' | 'line_margin' | 'pie_mix' | 'bar_cost';
 
@@ -628,6 +711,7 @@ export interface SlideChartOption {
   subtitle: string;
   visual: SlideChartVisual;
   correct: boolean;
+  mismatchReason?: string;
 }
 
 export interface SlideElement {
@@ -643,6 +727,12 @@ export interface SlideElement {
   height: number;
   interactive: boolean;
   issueKind?: SlideIssueKind;
+  defectTier?: ComplexityTier;
+  cleanBodyText?: string;
+  expectedValue?: string;
+  wrongChartLabel?: string;
+  wrongChartSubtitle?: string;
+  wrongChartVisual?: SlideChartVisual;
   targetX?: number;
   targetY?: number;
   typoWord?: string;
@@ -659,9 +749,13 @@ export interface SlideTask {
   slideNumber: number;
   slideTitle: string;
   presenter: string;
+  presenterNotes: string;
   issueKind: SlideIssueKind;
   instruction: string;
   elements: SlideElement[];
+  totalIssues: number;
+  mistakes: number;
+  isOnboarding?: boolean;
   createdAtMin: number;
   dueAtMin: number;
   status: TaskStatus;
@@ -670,7 +764,9 @@ export interface SlideTask {
 export type SlideFixPayload =
   | { kind: 'align'; x: number; y: number }
   | { kind: 'insert_chart'; optionId: string }
-  | { kind: 'fix_typo'; text: string };
+  | { kind: 'fix_typo'; text: string }
+  | { kind: 'fix_data'; value: string }
+  | { kind: 'flag_word'; word: string };
 
 export type OfficeTask = MailTask | SheetTask | CalendarTask | ChatTask | SlideTask;
 
@@ -679,6 +775,8 @@ export type ToolId = 'dnd' | 'quick_template';
 export interface ToolState {
   charges: number;
   maxCharges: number;
+  runCap: number | null;
+  usesThisRun: number;
   activeRemainingSec: number;
   cooldownRemainingSec: number;
   streakProgress: number;
@@ -847,7 +945,25 @@ export type SimulationEvent =
       kind: 'bounty_completed';
       rewardScore: number;
       rewardKpi: number;
-      grantedToolId: ToolId;
+      grantedToolId: ToolId | null;
+    }
+  | {
+      kind: 'calendar_invalid_placement';
+      taskId: string;
+      reason: string;
+      kpiDelta: number;
+    }
+  | {
+      kind: 'calendar_overbook_purge';
+      archivedCols: number[];
+      kpiDelta: number;
+    }
+  | {
+      kind: 'audit_mistake';
+      taskId: string;
+      app: 'sheets' | 'chat' | 'slides';
+      reason: string;
+      kpiDelta: number;
     }
   | {
       kind: 'hazard_triggered';
@@ -891,6 +1007,8 @@ export interface SimulationState {
   tasks: OfficeTask[];
   calendarBoard: CalendarBoardCell[][];
   heldCalendarTaskId: string | null;
+  calendarHoldLocked: boolean;
+  calendarEscalationStage: number;
   tools: Record<ToolId, ToolState>;
   hazard: HazardState;
   activeBuffs: ActiveBuff[];

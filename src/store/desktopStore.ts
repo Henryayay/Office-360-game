@@ -58,11 +58,18 @@ const MAX_TOASTS = 5;
 
 function createDefaultWindows(openApps: readonly AppId[]): Record<AppId, WindowState> {
   const openSet = new Set(openApps);
+  const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const viewportH = typeof window !== 'undefined' ? window.innerHeight : 760;
+  const usableH = Math.max(360, viewportH - 56);
   let z = 10;
   const entries = APP_ORDER.map((app): [AppId, WindowState] => {
     const meta = APP_REGISTRY[app];
     const isOpen = openSet.has(app);
     z += 1;
+    const width = Math.min(meta.defaultSize.width, Math.max(MIN_WINDOW_WIDTH, viewportW - 24));
+    const height = Math.min(meta.defaultSize.height, Math.max(MIN_WINDOW_HEIGHT, usableH - 16));
+    const x = Math.max(12, Math.min(meta.defaultPos.x, Math.max(12, viewportW - width - 12)));
+    const y = Math.max(8, Math.min(meta.defaultPos.y, Math.max(8, usableH - height - 8)));
     return [
       app,
       {
@@ -71,10 +78,10 @@ function createDefaultWindows(openApps: readonly AppId[]): Record<AppId, WindowS
         isMinimized: false,
         isMaximized: false,
         zIndex: z,
-        x: meta.defaultPos.x,
-        y: meta.defaultPos.y,
-        width: meta.defaultSize.width,
-        height: meta.defaultSize.height,
+        x,
+        y,
+        width,
+        height,
       },
     ];
   });
