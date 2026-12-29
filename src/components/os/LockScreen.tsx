@@ -17,7 +17,9 @@ import {
   type DifficultyId,
   type ShiftGrade,
 } from '../../domain/types';
+import { useRealDate } from '../../hooks/useRealDate';
 import { useGameStore } from '../../store/gameStore';
+import { formatRealLongDate } from '../../utils/realDate';
 import { WindowsLogoIcon } from './AppIcon';
 
 const ROLE_PACE_HINTS: Record<
@@ -71,6 +73,7 @@ export function LockScreen() {
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyId>(initialDifficulty);
   const [showHistory, setShowHistory] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<DifficultyId | 'all'>('all');
+  const today = useRealDate();
 
   const activeModifierConfig = SHIFT_MODIFIER_CONFIG[selectedModifier];
 
@@ -88,7 +91,7 @@ export function LockScreen() {
       <header className="flex flex-col items-center text-center text-white drop-shadow-sm">
         <div className="text-6xl font-light tracking-tight leading-none">9:00 AM</div>
         <div className="mt-1.5 text-sm font-normal text-sky-100/95">
-          Friday, December 25, 2026
+          {formatRealLongDate(today)}
         </div>
         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-sky-200/80">
           <ShieldCheck className="h-3.5 w-3.5" />

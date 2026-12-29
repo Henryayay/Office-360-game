@@ -19,7 +19,9 @@ import {
   computeShiftGrade,
   formatShiftTime,
 } from '../../engine/simulation';
+import { useRealDate } from '../../hooks/useRealDate';
 import { useGameStore } from '../../store/gameStore';
+import { formatRealLongDate } from '../../utils/realDate';
 import { AppIcon } from './AppIcon';
 
 function gradeStyle(grade: ShiftGrade): string {
@@ -42,6 +44,7 @@ export function ShiftEndOverlay() {
   const leaderboard = useGameStore((s) => s.leaderboard);
   const startShift = useGameStore((s) => s.startShift);
   const returnToLockScreen = useGameStore((s) => s.returnToLockScreen);
+  const today = useRealDate();
 
   if (sim.phase !== 'fired' && sim.phase !== 'clocked_out') {
     return null;
@@ -219,7 +222,7 @@ export function ShiftEndOverlay() {
                 5:00 PM — End of Day Performance Summary
               </h2>
               <div className="text-[11px] text-slate-500">
-                {diffConfig.displayTitle} • {modifierConfig.label} • Friday, December 25, 2026
+                {diffConfig.displayTitle} • {modifierConfig.label} • {formatRealLongDate(today)}
               </div>
             </div>
           </div>

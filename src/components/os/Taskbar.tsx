@@ -27,8 +27,10 @@ import {
   getWorkdayPeriod,
 } from '../../engine/simulation';
 import { playSubtleClick } from '../../audio/osSounds';
+import { useRealDate } from '../../hooks/useRealDate';
 import { useDesktopStore } from '../../store/desktopStore';
 import { useGameStore } from '../../store/gameStore';
+import { formatRealTaskbarDate } from '../../utils/realDate';
 import { AppIcon, WindowsLogoIcon } from './AppIcon';
 
 function isTaskApp(app: AppId): app is TaskAppId {
@@ -106,6 +108,7 @@ export function Taskbar() {
 
   const [startOpen, setStartOpen] = useState(false);
   const startContainerRef = useRef<HTMLDivElement | null>(null);
+  const today = useRealDate();
 
   useEffect(() => {
     if (!startOpen) {
@@ -418,7 +421,7 @@ export function Taskbar() {
           <span className="text-xs font-medium tabular-nums text-slate-900">
             {formatShiftTime(sim.shiftMinutes)}
           </span>
-          <span className="text-[10px] text-slate-600">Fri 12/25/2026</span>
+          <span className="text-[10px] text-slate-600">{formatRealTaskbarDate(today)}</span>
         </div>
       </div>
     </footer>

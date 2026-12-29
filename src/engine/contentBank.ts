@@ -1,4 +1,5 @@
 import type { MailKind, MailTask } from '../domain/types';
+import { formatRealShortMonthDay } from '../utils/realDate';
 
 export {
   SHEET_TEMPLATES,
@@ -44,7 +45,8 @@ export interface MailTemplate {
   slaMinutes: number;
 }
 
-export const ONBOARDING_NOTEPAD_TEXT = `DAY 1 ONBOARDING CHECKLIST — WORKHUB 365
+export function getOnboardingNotepadText(date: Date = new Date()): string {
+  return `DAY 1 ONBOARDING CHECKLIST — WORKHUB 365
 ----------------------------------------
 Welcome aboard. Complete these 5 tasks in order (no timers expire during onboarding):
 
@@ -64,7 +66,10 @@ Welcome aboard. Complete these 5 tasks in order (no timers expire during onboard
    Open Day1_Ops_Overview.pptx and drag the misaligned KPI card until the pink Smart Guides snap into place.
 
 Shortcuts: Ctrl+1..7 focus apps | Alt+Q or Alt+Tab cycles windows
-Workstation reassigned: DESKTOP-OPS-4082 (Prev. seat #R-309 — cleared Dec 25, 01:18 AM)`;
+Workstation reassigned: DESKTOP-OPS-4082 (Prev. seat #R-309 — cleared ${formatRealShortMonthDay(date)}, 01:18 AM)`;
+}
+
+export const ONBOARDING_NOTEPAD_TEXT = getOnboardingNotepadText();
 
 export const DEFAULT_NOTEPAD_TEXT = `SHIFT PLAYBOOK — WORKHUB 365
 ----------------------------

@@ -7,7 +7,7 @@ import {
   type DifficultyId,
   type ToastNotice,
 } from '../domain/types';
-import { DEFAULT_NOTEPAD_TEXT, ONBOARDING_NOTEPAD_TEXT } from '../engine/contentBank';
+import { DEFAULT_NOTEPAD_TEXT, getOnboardingNotepadText } from '../engine/contentBank';
 
 export interface WindowState {
   app: AppId;
@@ -115,7 +115,7 @@ export const useDesktopStore = create<DesktopStoreState>((set) => ({
   topZIndex: 20,
   muted: false,
   toasts: [],
-  notepadText: ONBOARDING_NOTEPAD_TEXT,
+  notepadText: getOnboardingNotepadText(),
 
   focusApp: (app) =>
     set((state) => {
@@ -296,7 +296,7 @@ export const useDesktopStore = create<DesktopStoreState>((set) => ({
       focusedApp: 'mail',
       topZIndex: 25,
       toasts: [],
-      notepadText: hasOnboarding ? ONBOARDING_NOTEPAD_TEXT : DEFAULT_NOTEPAD_TEXT,
+      notepadText: hasOnboarding ? getOnboardingNotepadText() : DEFAULT_NOTEPAD_TEXT,
     });
   },
 }));
